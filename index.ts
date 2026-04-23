@@ -82,7 +82,7 @@ async function sync() {
     const headerRows = [
         ['Status', 'Calories', 'Protein', 'Fat', 'Carbs', 'Info'],
         ['Target', targetCals, targetProt, targetFat, targetCarbs, dayType],
-        ['Actual', actualCals, pIn, fIn, cIn, `Sync: ${syncTime}`],
+        ['Consumed', actualCals, pIn, fIn, cIn, `Sync: ${syncTime}`],
         ['Remaining', remCals, remProt, remFat, remCarbs, 'Calculated Delta']
     ];
 
