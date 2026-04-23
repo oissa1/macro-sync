@@ -52,11 +52,11 @@ async function sync() {
     await doc.loadInfo();
     const sheet = doc.sheetsByIndex[0];
 
-    // 3. 4/4/9 Calorie Recalculation (Protein * 4 + Carbs * 4 + Fat * 9)
+    // 3. Actual Daily Macros and Calories from the App
     const pIn = Math.round(nutrition?.protein ?? 0);
     const cIn = Math.round(nutrition?.carbs ?? 0);
     const fIn = Math.round(nutrition?.fat ?? 0);
-    const actualCals = Math.round((pIn * 4) + (cIn * 4) + (fIn * 9));
+    const actualCals = Math.round(nutrition?.calories ?? 0);
 
     // Get workout info
     const nextWorkout = await mf.getNextWorkout();
@@ -96,7 +96,7 @@ async function sync() {
         const p = Math.round(e.protein());
         const c = Math.round(e.carbs());
         const f = Math.round(e.fat());
-        const itemCals = Math.round((p * 4) + (c * 4) + (f * 9));
+        const itemCals = Math.round(e.calories());
         
         let timeStr = 'Unknown Time';
         if (e.hour && e.minute) {
