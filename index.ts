@@ -58,15 +58,19 @@ async function sync() {
     const fIn = Math.round(nutrition?.fat ?? 0);
     const actualCals = Math.round(nutrition?.calories ?? 0);
 
-    // Get workout info
-    const nextWorkout = await mf.getNextWorkout();
-    const isWorkoutDay = nextWorkout ? !nextWorkout.isRestDay : false;
+    // Determine the type of day based on the current day of the week (0 = Sunday)
+    let dayType = 'Rest';
+    const currentDay = localDate.getDay();
+    if (currentDay === 1 || currentDay === 4) dayType = 'Fasting';
+    else if (currentDay === 2) dayType = 'Ultimate';
+    else if (currentDay === 3 || currentDay === 5 || currentDay === 0) dayType = 'Workout';
+    else if (currentDay === 6) dayType = 'Rest';
 
     // 4. Update Stacked Mobile Dashboard (Rows 1-4)
     const syncTime = new Date().toLocaleTimeString('en-US', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false });
     const headerRows = [
         ['Status', 'Calories', 'Protein', 'Fat', 'Carbs', 'Info'],
-        ['Target', targetCals, targetProt, targetFat, targetCarbs, isWorkoutDay ? 'Workout' : 'Rest'],
+        ['Target', targetCals, targetProt, targetFat, targetCarbs, dayType],
         ['Actual', actualCals, pIn, fIn, cIn, `Sync: ${syncTime}`],
         ['Remaining', targetCals - actualCals, targetProt - pIn, targetFat - fIn, targetCarbs - cIn, 'Calculated Delta']
     ];
