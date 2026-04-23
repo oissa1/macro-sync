@@ -86,7 +86,13 @@ async function sync() {
         for (let c = 0; c < 6; c++) { sheet.getCell(r, c).value = ''; }
     }
 
-    const logRows = activeEntries.map(e => {
+    const sortedEntries = activeEntries.sort((a, b) => {
+        const timeA = (Number(a.hour) || 0) * 60 + (Number(a.minute) || 0);
+        const timeB = (Number(b.hour) || 0) * 60 + (Number(b.minute) || 0);
+        return timeA - timeB;
+    });
+
+    const logRows = sortedEntries.map(e => {
         const p = Math.round(e.protein());
         const c = Math.round(e.carbs());
         const f = Math.round(e.fat());
