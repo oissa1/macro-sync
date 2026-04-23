@@ -24,9 +24,10 @@ async function sync() {
     
     const goals = await mf.getGoals();
     
-    // Determine today's index in the goals array (0-6)
-    const dayOfWeek = (new Date().getDay() + 6) % 7; 
-    const getTarget = (arr: number[]) => arr[dayOfWeek] ?? arr[0] ?? 0;
+    // Determine today's index in the goals array (0-6, where 0 is Monday) resolving for Pacific Time
+    const localDate = new Date(new Date().toLocaleString('en-US', { timeZone: tz }));
+    const dayOfWeek = (localDate.getDay() + 6) % 7; 
+    const getTarget = (arr: number[]) => Math.round(arr[dayOfWeek] ?? arr[0] ?? 0);
     
     const targetCals = getTarget(goals.calories);
     const targetProt = getTarget(goals.protein);
@@ -52,10 +53,10 @@ async function sync() {
     const sheet = doc.sheetsByIndex[0];
 
     // 3. 4/4/9 Calorie Recalculation (Protein * 4 + Carbs * 4 + Fat * 9)
-    const pIn = nutrition?.protein ?? 0;
-    const cIn = nutrition?.carbs ?? 0;
-    const fIn = nutrition?.fat ?? 0;
-    const actualCals = (pIn * 4) + (cIn * 4) + (fIn * 9);
+    const pIn = Math.round(nutrition?.protein ?? 0);
+    const cIn = Math.round(nutrition?.carbs ?? 0);
+    const fIn = Math.round(nutrition?.fat ?? 0);
+    const actualCals = Math.round((pIn * 4) + (cIn * 4) + (fIn * 9));
 
     // Get workout info
     const nextWorkout = await mf.getNextWorkout();
@@ -86,10 +87,10 @@ async function sync() {
     }
 
     const logRows = activeEntries.map(e => {
-        const p = e.protein();
-        const c = e.carbs();
-        const f = e.fat();
-        const itemCals = (p * 4) + (c * 4) + (f * 9);
+        const p = Math.round(e.protein());
+        const c = Math.round(e.carbs());
+        const f = Math.round(e.fat());
+        const itemCals = Math.round((p * 4) + (c * 4) + (f * 9));
         
         let timeStr = 'Unknown Time';
         if (e.hour && e.minute) {
