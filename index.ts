@@ -4,6 +4,9 @@ import { JWT } from 'google-auth-library';
 import 'dotenv/config';
 
 async function sync() {
+    // Inject the public Firebase API Key used by MacroFactor
+    process.env.FIREBASE_WEB_API_KEY = 'AIzaSyA17Uwy37irVEQSwz6PIyX3wnkHrDBeleA';
+
     // 1. Authenticate with MacroFactor
     const mf = await MacroFactorClient.login(process.env.MF_EMAIL!, process.env.MF_PASSWORD!);
 
