@@ -1,0 +1,109 @@
+import { MacroFactorClient } from './lib/macrofactor/src/lib/api/client';
+import { GoogleSpreadsheet } from 'google-spreadsheet';
+import { JWT } from 'google-auth-library';
+import 'dotenv/config';
+
+async function sync() {
+    // 1. Authenticate with MacroFactor
+    const mf = await MacroFactorClient.login(process.env.MF_EMAIL!, process.env.MF_PASSWORD!);
+
+    // Fetch today's data (ISO format: YYYY-MM-DD)
+    const today = new Date().toISOString().split('T')[0];
+    
+    const nutritionArray = await mf.getNutrition(today, today);
+    const nutrition = nutritionArray.length > 0 ? nutritionArray[0] : null;
+    
+    const goals = await mf.getGoals();
+    
+    // Determine today's index in the goals array (0-6)
+    const dayOfWeek = (new Date().getDay() + 6) % 7; 
+    const getTarget = (arr: number[]) => arr[dayOfWeek] ?? arr[0] ?? 0;
+    
+    const targetCals = getTarget(goals.calories);
+    const targetProt = getTarget(goals.protein);
+    const targetCarbs = getTarget(goals.carbs);
+    const targetFat = getTarget(goals.fat);
+
+    const entries = await mf.getFoodLog(today);
+    const activeEntries = entries.filter(e => !e.deleted);
+
+    // 2. Setup Google Sheets Auth
+    const creds = JSON.parse(process.env.GOOGLE_CREDS!);
+    const serviceAccountAuth = new JWT({
+        email: creds.client_email,
+        key: creds.private_key,
+        scopes: ['https://www.googleapis.com/auth/spreadsheets'],
+    });
+
+    // Replace with the ID from your Sheet URL
+    const doc = new GoogleSpreadsheet('YOUR_SHEET_ID_HERE', serviceAccountAuth);
+    await doc.loadInfo();
+    const sheet = doc.sheetsByIndex[0];
+
+    // 3. 4/4/9 Calorie Recalculation (Protein * 4 + Carbs * 4 + Fat * 9)
+    const pIn = nutrition?.protein ?? 0;
+    const cIn = nutrition?.carbs ?? 0;
+    const fIn = nutrition?.fat ?? 0;
+    const actualCals = (pIn * 4) + (cIn * 4) + (fIn * 9);
+
+    // Get workout info
+    const nextWorkout = await mf.getNextWorkout();
+    const isWorkoutDay = nextWorkout ? !nextWorkout.isRestDay : false;
+
+    // 4. Update Stacked Mobile Dashboard (Rows 1-4)
+    const headerRows = [
+        ['STATUS', 'CALS', 'PROT', 'CARB', 'FAT', 'INFO'],
+        ['Target', targetCals, targetProt, targetCarbs, targetFat, isWorkoutDay ? 'Workout' : 'Rest'],
+        ['Actual', actualCals, pIn, cIn, fIn, `Sync: ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`],
+        ['Remaining', targetCals - actualCals, targetProt - pIn, targetCarbs - cIn, targetFat - fIn, 'Calculated Delta']
+    ];
+
+    await sheet.loadCells('A1:F4');
+    headerRows.forEach((row, r) => {
+        row.forEach((val, c) => {
+            sheet.getCell(r, c).value = val;
+        });
+    });
+    await sheet.saveUpdatedCells();
+
+    // 5. Update Food Log (Starting at Row 7)
+    await sheet.loadCells('A7:F100');
+    // Clear old entries
+    for (let r = 6; r < 100; r++) {
+        for (let c = 0; c < 6; c++) { sheet.getCell(r, c).value = ''; }
+    }
+
+    const logRows = activeEntries.map(e => {
+        const p = e.protein();
+        const c = e.carbs();
+        const f = e.fat();
+        const itemCals = (p * 4) + (c * 4) + (f * 9);
+        
+        let timeStr = 'Unknown Time';
+        if (e.hour && e.minute) {
+            const h = String(e.hour).padStart(2, '0');
+            const m = String(e.minute).padStart(2, '0');
+            timeStr = `${h}:${m}`;
+        }
+
+        return [
+            timeStr,
+            e.name || 'Unknown Food',
+            itemCals,
+            p,
+            c,
+            f
+        ];
+    });
+
+    logRows.forEach((row, r) => {
+        row.forEach((val, c) => {
+            sheet.getCell(6 + r, c).value = val;
+        });
+    });
+    await sheet.saveUpdatedCells();
+
+    console.log('Sync Complete');
+}
+
+sync().catch(console.error);
