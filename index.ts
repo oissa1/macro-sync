@@ -10,8 +10,13 @@ async function sync() {
     // 1. Authenticate with MacroFactor
     const mf = await MacroFactorClient.login(process.env.MF_EMAIL!, process.env.MF_PASSWORD!);
 
-    // Fetch today's data (ISO format: YYYY-MM-DD)
-    const today = new Date().toISOString().split('T')[0];
+    // Fetch today's data natively resolving Pacific Time
+    const formatter = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' });
+    const parts = formatter.formatToParts(new Date());
+    const ye = parts.find(p => p.type === 'year')?.value;
+    const mo = parts.find(p => p.type === 'month')?.value;
+    const da = parts.find(p => p.type === 'day')?.value;
+    const today = `${ye}-${mo}-${da}`;
     
     const nutritionArray = await mf.getNutrition(today, today);
     const nutrition = nutritionArray.length > 0 ? nutritionArray[0] : null;
@@ -56,11 +61,12 @@ async function sync() {
     const isWorkoutDay = nextWorkout ? !nextWorkout.isRestDay : false;
 
     // 4. Update Stacked Mobile Dashboard (Rows 1-4)
+    const syncTime = new Date().toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: '2-digit', minute: '2-digit', hour12: false });
     const headerRows = [
-        ['STATUS', 'CALS', 'PROT', 'CARB', 'FAT', 'INFO'],
-        ['Target', targetCals, targetProt, targetCarbs, targetFat, isWorkoutDay ? 'Workout' : 'Rest'],
-        ['Actual', actualCals, pIn, cIn, fIn, `Sync: ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`],
-        ['Remaining', targetCals - actualCals, targetProt - pIn, targetCarbs - cIn, targetFat - fIn, 'Calculated Delta']
+        ['Status', 'Calories', 'Protein', 'Fat', 'Carbs', 'Info'],
+        ['Target', targetCals, targetProt, targetFat, targetCarbs, isWorkoutDay ? 'Workout' : 'Rest'],
+        ['Actual', actualCals, pIn, fIn, cIn, `Sync: ${syncTime}`],
+        ['Remaining', targetCals - actualCals, targetProt - pIn, targetFat - fIn, targetCarbs - cIn, 'Calculated Delta']
     ];
 
     await sheet.loadCells('A1:F4');
@@ -96,8 +102,8 @@ async function sync() {
             e.name || 'Unknown Food',
             itemCals,
             p,
-            c,
-            f
+            f,
+            c
         ];
     });
 
