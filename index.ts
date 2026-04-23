@@ -53,10 +53,21 @@ async function sync() {
     const sheet = doc.sheetsByIndex[0];
 
     // 3. Actual Daily Macros and Calories from the App
-    const pIn = Math.round(nutrition?.protein ?? 0);
-    const cIn = Math.round(nutrition?.carbs ?? 0);
-    const fIn = Math.round(nutrition?.fat ?? 0);
-    const actualCals = Math.round(nutrition?.calories ?? 0);
+    const rawP = nutrition?.protein ?? 0;
+    const rawC = nutrition?.carbs ?? 0;
+    const rawF = nutrition?.fat ?? 0;
+    const rawCals = nutrition?.calories ?? 0;
+
+    const pIn = Math.round(rawP);
+    const cIn = Math.round(rawC);
+    const fIn = Math.round(rawF);
+    const actualCals = Math.round(rawCals);
+
+    // Calculate exact remaining using the app's floor logic
+    const remCals = Math.floor(targetCals - rawCals);
+    const remProt = Math.floor(targetProt - rawP);
+    const remFat = Math.floor(targetFat - rawF);
+    const remCarbs = Math.floor(targetCarbs - rawC);
 
     // Determine the type of day based on the current day of the week (0 = Sunday)
     let dayType = 'Rest';
@@ -72,7 +83,7 @@ async function sync() {
         ['Status', 'Calories', 'Protein', 'Fat', 'Carbs', 'Info'],
         ['Target', targetCals, targetProt, targetFat, targetCarbs, dayType],
         ['Actual', actualCals, pIn, fIn, cIn, `Sync: ${syncTime}`],
-        ['Remaining', targetCals - actualCals, targetProt - pIn, targetFat - fIn, targetCarbs - cIn, 'Calculated Delta']
+        ['Remaining', remCals, remProt, remFat, remCarbs, 'Calculated Delta']
     ];
 
     await sheet.loadCells('A1:F4');
