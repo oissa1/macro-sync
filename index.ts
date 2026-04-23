@@ -38,8 +38,10 @@ async function sync() {
         scopes: ['https://www.googleapis.com/auth/spreadsheets'],
     });
 
-    // Replace with the ID from your Sheet URL
-    const doc = new GoogleSpreadsheet('YOUR_SHEET_ID_HERE', serviceAccountAuth);
+    // Load the Sheet ID from environment variables
+    const sheetId = process.env.GOOGLE_SHEET_ID;
+    if (!sheetId) throw new Error("Missing GOOGLE_SHEET_ID environment variable!");
+    const doc = new GoogleSpreadsheet(sheetId, serviceAccountAuth);
     await doc.loadInfo();
     const sheet = doc.sheetsByIndex[0];
 

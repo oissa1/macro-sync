@@ -33,4 +33,5 @@ jobs:
           MF_EMAIL: ${{ secrets.MF_EMAIL }}
           MF_PASSWORD: ${{ secrets.MF_PASSWORD }}
           GOOGLE_CREDS: ${{ secrets.GOOGLE_CREDS }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
         run: npx tsx index.ts
