@@ -34,4 +34,5 @@ jobs:
           MF_PASSWORD: ${{ secrets.MF_PASSWORD }}
           GOOGLE_CREDS: ${{ secrets.GOOGLE_CREDS }}
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          TIMEZONE: ${{ vars.TIMEZONE }}
         run: npx tsx index.ts
