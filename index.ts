@@ -80,13 +80,13 @@ async function sync() {
     // 4. Update Stacked Mobile Dashboard (Rows 1-4)
     const syncTime = new Date().toLocaleTimeString('en-US', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false });
     const headerRows = [
-        ['Status', 'Food Name', 'Calories', 'Protein', 'Fat', 'Carbs', 'Info'],
-        ['Target', '', targetCals, targetProt, targetFat, targetCarbs, dayType],
-        ['Consumed', '', actualCals, pIn, fIn, cIn, `Sync: ${syncTime}`],
-        ['Remaining', '', remCals, remProt, remFat, remCarbs, 'Calculated Delta']
+        ['Status', 'Calories', 'Protein', 'Fat', 'Carbs', 'Info'],
+        ['Target', targetCals, targetProt, targetFat, targetCarbs, dayType],
+        ['Consumed', actualCals, pIn, fIn, cIn, `Sync: ${syncTime}`],
+        ['Remaining', remCals, remProt, remFat, remCarbs, 'Calculated Delta']
     ];
 
-    await sheet.loadCells('A1:G4');
+    await sheet.loadCells('A1:F4');
     headerRows.forEach((row, r) => {
         row.forEach((val, c) => {
             sheet.getCell(r, c).value = val;
@@ -95,10 +95,10 @@ async function sync() {
     await sheet.saveUpdatedCells();
 
     // 5. Update Food Log (Starting at Row 7)
-    await sheet.loadCells('A7:G100');
+    await sheet.loadCells('A7:F100');
     // Clear old entries
     for (let r = 6; r < 100; r++) {
-        for (let c = 0; c < 7; c++) { sheet.getCell(r, c).value = ''; }
+        for (let c = 0; c < 6; c++) { sheet.getCell(r, c).value = ''; }
     }
 
     const sortedEntries = activeEntries.sort((a, b) => {
@@ -121,13 +121,12 @@ async function sync() {
         }
 
         return [
-            timeStr,
             e.name || 'Unknown Food',
             itemCals,
             p,
             f,
             c,
-            ''
+            timeStr
         ];
     });
 
