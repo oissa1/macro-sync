@@ -7,4 +7,7 @@ async function test() {
     const goals = await mf.getGoals();
     console.log(JSON.stringify(goals, null, 2));
 }
-test().catch(console.error);
+test().catch(err => {
+    console.error(err);
+    process.exit(1);
+});

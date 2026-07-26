@@ -140,4 +140,7 @@ async function sync() {
     console.log('Sync Complete');
 }
 
-sync().catch(console.error);
+sync().catch(err => {
+    console.error(err);
+    process.exit(1);
+});

@@ -1,9 +1,6 @@
 name: MacroFactor Sync
 
 on:
-  schedule:
-    # Run every hour (offset by 14 minutes to avoid GitHub Actions congestion)
-    - cron: '14 * * * *'
   workflow_dispatch: # Allows you to manually trigger the workflow from the Actions tab
 
 env:
