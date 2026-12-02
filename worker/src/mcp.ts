@@ -8,8 +8,8 @@ import {
 } from "./oauth";
 import type { AuthContext } from "./types";
 
-const MCP_SERVER_NAME = "macro-sync";
-const MCP_SERVER_TITLE = "Macro-Sync (MacroFactor & Health Connect)";
+const MCP_SERVER_NAME = "macrosync";
+const MCP_SERVER_TITLE = "MacroSync";
 const MCP_SERVER_VERSION = "1.0.0";
 const MCP_SERVER_DESCRIPTION =
   "Nutrition, macro targets, expenditure (TDEE), and weight tracking synced between MacroFactor, Health Connect, and Gemini.";
@@ -135,6 +135,13 @@ function mcpToolView(t: (typeof MCP_TOOLS)[number]): Record<string, unknown> {
   };
 }
 
+function serverIcons(publicBaseUrl: string): Array<Record<string, unknown>> {
+  return [
+    { src: `${publicBaseUrl}/icon-512.png`, mimeType: "image/png", sizes: ["512x512"] },
+    { src: `${publicBaseUrl}/icon-192.png`, mimeType: "image/png", sizes: ["192x192"] },
+  ];
+}
+
 function serverInfo(publicBaseUrl: string): Record<string, unknown> {
   return {
     name: MCP_SERVER_NAME,
@@ -142,7 +149,43 @@ function serverInfo(publicBaseUrl: string): Record<string, unknown> {
     version: MCP_SERVER_VERSION,
     description: MCP_SERVER_DESCRIPTION,
     websiteUrl: publicBaseUrl,
+    icons: serverIcons(publicBaseUrl),
   };
+}
+
+export function handleMcpServerCard(request: Request, env: Env): Response {
+  if (request.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        ...BASE_HEADERS,
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+      },
+    });
+  }
+  const publicBaseUrl = getPublicBaseUrl(request, env);
+  return mcpJsonResponse({
+    serverInfo: serverInfo(publicBaseUrl),
+    icons: serverIcons(publicBaseUrl),
+    transport: {
+      type: "streamable-http",
+      endpoint: `${publicBaseUrl}/mcp`,
+    },
+    authentication: {
+      type: "oauth2",
+      protectedResourceMetadata: `${publicBaseUrl}/.well-known/oauth-protected-resource/mcp`,
+      scopes: ["macros:read", "macros:write"],
+    },
+    capabilities: SERVER_CAPABILITIES,
+    tools: MCP_TOOLS.map((t) => ({
+      name: t.name,
+      title: t.title,
+      description: t.description,
+      scope: t.scope,
+    })),
+  });
 }
 
 async function handleMcpMessage(
@@ -365,7 +408,7 @@ async function handleMcpMessage(
     try {
       const data = await dispatchTool(name, rawArgs as Record<string, unknown>, env, authCtx.userId);
       return done({
-        content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+        content: [{ type: "text", text: JSON.stringify(data) }],
         structuredContent: data,
         isError: false,
       });

@@ -820,7 +820,7 @@ describe("MCP 2026-07-28 & 2025-11-25 Protocol + Tools", () => {
     });
     expect(unauth.status).toBe(401);
     expect(unauth.headers.get("WWW-Authenticate")).toContain(
-      `resource_metadata="${BASE_URL}/.well-known/oauth-protected-resource"`,
+      `resource_metadata="${BASE_URL}/.well-known/oauth-protected-resource/mcp"`,
     );
 
     const getRes = await invoke(env, "/mcp", { method: "GET" });

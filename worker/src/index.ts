@@ -8,7 +8,7 @@ import {
 import { jsonResponse } from "./http";
 import { handleMacroFactorImport } from "./import_xlsx";
 import { logError } from "./log";
-import { handleMcpEndpoint } from "./mcp";
+import { handleMcpEndpoint, handleMcpServerCard } from "./mcp";
 import {
   handleAuthorizationServerMetadata,
   handleAuthorize,
@@ -21,7 +21,7 @@ import { handleApiStatus, handleHealthConnectSync, handleSyncAck } from "./sync"
 
 function htmlPage(title: string, body: string): Response {
   return new Response(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:680px;margin:48px auto;padding:0 20px;line-height:1.6;color:#111}h1{font-size:1.6rem}code{background:#f3f4f6;padding:2px 6px;border-radius:4px}a{color:#2563eb}</style></head><body>${body}</body></html>`,
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><link rel="icon" type="image/png" href="/icon-192.png"><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:680px;margin:48px auto;padding:0 20px;line-height:1.6;color:#111}h1{font-size:1.6rem}code{background:#f3f4f6;padding:2px 6px;border-radius:4px}a{color:#2563eb}</style></head><body>${body}</body></html>`,
     {
       status: 200,
       headers: {
@@ -66,6 +66,9 @@ const handler: ExportedHandler<Env> = {
       }
       if (path === "/.well-known/oauth-authorization-server") {
         return handleAuthorizationServerMetadata(request, env);
+      }
+      if (path === "/.well-known/mcp/server-card.json") {
+        return handleMcpServerCard(request, env);
       }
 
       // Google Sign-In & Mobile Auth Endpoints

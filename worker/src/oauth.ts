@@ -32,6 +32,8 @@ const MAX_OAUTH_BODY_BYTES = 32 * 1024;
 
 export const TRUSTED_REDIRECT_HOSTS = new Set<string>([
   "gemini.google.com",
+  "oauth-redirect.googleusercontent.com",
+  "oauth-redirect-sandbox.googleusercontent.com",
   "claude.ai",
   "chatgpt.com",
   "chat.openai.com",
@@ -62,7 +64,7 @@ export function buildWwwAuthenticateHeader(
   description?: string,
   scope?: string,
 ): string {
-  const resourceMetadata = `${publicBaseUrl}/.well-known/oauth-protected-resource`;
+  const resourceMetadata = `${publicBaseUrl}/.well-known/oauth-protected-resource/mcp`;
   const parts = [`Bearer resource_metadata="${resourceMetadata}"`];
   if (error) {
     parts.push(`error="${escapeHeaderParam(error)}"`);
@@ -266,6 +268,7 @@ export function handleProtectedResourceMetadata(request: Request, env: Env): Res
   const publicUrl = getPublicBaseUrl(request, env);
   return jsonResponse({
     resource: `${publicUrl}/mcp`,
+    resource_name: "MacroSync",
     authorization_servers: [publicUrl],
     scopes_supported: [...VALID_SCOPES],
     bearer_methods_supported: ["header"],
