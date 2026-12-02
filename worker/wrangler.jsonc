@@ -13,7 +13,7 @@
     {
       "binding": "DB",
       "database_name": "macro-sync-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "b81f3049-682f-40e7-85fe-0bb0fd5bf1f3",
       "migrations_dir": "migrations"
     }
   ],
