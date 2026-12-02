@@ -491,7 +491,9 @@ function renderConsentPage(opts: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Authorize Macro-Sync</title>
+  <title>Authorize MacroSync</title>
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
   <style>
     :root { color-scheme: light dark; }
     body {
@@ -544,7 +546,10 @@ function renderConsentPage(opts: {
 </head>
 <body>
   <main class="card">
-    <h1>Authorize Macro-Sync</h1>
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:8px">
+      <img src="/icon-192.png" alt="MacroSync" width="40" height="40" style="border-radius:10px" />
+      <h1 style="margin:0">Authorize MacroSync</h1>
+    </div>
     <p class="subtitle">
       <strong>${escapeHtml(opts.clientName)}</strong> wants to connect to your Macro-Sync MCP server.
     </p>

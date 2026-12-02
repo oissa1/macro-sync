@@ -245,7 +245,7 @@ async function performOAuthFlow(
   });
   expect(getAuthRes.status).toBe(200);
   const html = await getAuthRes.text();
-  expect(html).toContain("Authorize Macro-Sync");
+  expect(html).toContain("Authorize MacroSync");
   expect(html).toContain(`Signed in as ${profile.name} (${profile.email})`);
   expect(html).toContain("Switch Google account");
   expect(html).toContain("Trusted host: gemini.google.com");
