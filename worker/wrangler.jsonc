@@ -17,8 +17,16 @@
       "migrations_dir": "migrations"
     }
   ],
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "macros.omarissa.dev",
+      "custom_domain": true
+    }
+  ],
   "vars": {
-    "DEFAULT_TIMEZONE": "America/Los_Angeles"
+    "DEFAULT_TIMEZONE": "America/Los_Angeles",
+    "MCP_PUBLIC_URL": "https://macros.omarissa.dev"
   }
   // Required runtime secrets (set via `wrangler secret put <NAME>` or `.dev.vars` locally):
   // - JWT_SECRET          : High-entropy random string for signing OAuth 2.1 HS256 JWTs
