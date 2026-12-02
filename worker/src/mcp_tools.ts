@@ -66,7 +66,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     description:
       "Returns consumed calories and macros for a date (defaulting to today in the user's timezone), including any pending queued entries, day-of-week macro targets, remaining deltas, latest expenditure (TDEE), latest scale and trend weight, last sync timestamp, and individual meals.",
     scope: "macros:read",
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -84,7 +84,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     description:
       "Returns individual synced food entries and pending queued food entries for a given date (defaults to today).",
     scope: "macros:read",
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -102,7 +102,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     description:
       "Returns daily calorie and macro totals, day-of-week targets, and adherence deltas for a date range.",
     scope: "macros:read",
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -119,7 +119,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     description:
       "Returns all 7 day-of-week macro targets plus recent MacroFactor expenditure (TDEE), trend weight history, and current goal info.",
     scope: "macros:read",
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -139,7 +139,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     description:
       "Returns scale weight entries (in kg and lbs) and MacroFactor trend weights for a date range.",
     scope: "macros:read",
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       additionalProperties: false,
