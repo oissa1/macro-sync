@@ -42,7 +42,7 @@ class SyncManager(
             val syncedAtIso = now.toString()
 
             if (!settingsStore.isConfigured()) {
-                val msg = "Server URL and Device Sync Token are required"
+                val msg = "Sign in with Google in MacroSync to enable syncing"
                 settingsStore.recordSyncFailure(syncedAtIso, msg)
                 return@withLock SyncRunResult(ok = false, syncedAt = syncedAtIso, message = msg, retryable = false)
             }

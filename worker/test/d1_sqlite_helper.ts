@@ -57,11 +57,13 @@ class SqlitePreparedStatement {
 
 export function createTestD1(): D1Database {
   const db = new DatabaseSync(":memory:");
-  const migrationSql = readFileSync(
-    resolve(__dirname, "../migrations/0001_init.sql"),
-    "utf-8",
-  );
-  db.exec(migrationSql);
+  for (const file of ["0001_init.sql", "0002_multi_user_google_auth.sql"]) {
+    const migrationSql = readFileSync(
+      resolve(__dirname, "../migrations", file),
+      "utf-8",
+    );
+    db.exec(migrationSql);
+  }
 
   const d1 = {
     prepare(sql: string) {
@@ -95,8 +97,8 @@ export function createTestEnv(overrides?: Partial<Env>): Env {
     DB: createTestD1(),
     DEFAULT_TIMEZONE: "America/Los_Angeles",
     JWT_SECRET: "test-jwt-secret-0123456789abcdef0123456789abcdef",
-    OWNER_PASSPHRASE: "super-secret-passphrase",
-    DEVICE_SYNC_TOKEN: "device-sync-secret-token-xyz",
+    GOOGLE_CLIENT_ID: "test-google-client-id.apps.googleusercontent.com",
+    GOOGLE_CLIENT_SECRET: "test-google-client-secret",
     MCP_PUBLIC_URL: "https://macro-sync.example.workers.dev",
     ...overrides,
   };

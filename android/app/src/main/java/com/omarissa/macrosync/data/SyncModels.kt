@@ -111,6 +111,28 @@ data class SyncAckResponse(
     val error: String? = null
 )
 
+@Serializable
+data class MobileAuthUser(
+    val id: String? = null,
+    val email: String,
+    val name: String? = null
+)
+
+@Serializable
+data class MobileAuthExchangeRequest(
+    val code: String,
+    val codeVerifier: String,
+    val deviceName: String
+)
+
+@Serializable
+data class MobileAuthExchangeResult(
+    val ok: Boolean = false,
+    val token: String? = null,
+    val user: MobileAuthUser? = null,
+    val error: String? = null
+)
+
 data class MacroTotals(
     val calories: Double = 0.0,
     val proteinGrams: Double = 0.0,
@@ -128,7 +150,8 @@ data class StatusSummary(
     val expenditureDate: String? = null,
     val latestWeightKg: Double? = null,
     val pendingWritesCount: Int = 0,
-    val lastSyncAt: String? = null
+    val lastSyncAt: String? = null,
+    val user: MobileAuthUser? = null
 )
 
 data class MacroFactorImportResult(
@@ -258,6 +281,15 @@ object FlexibleParsers {
             ?: (root["pendingWrites"]?.let { if (it is kotlinx.serialization.json.JsonArray) it.size else null })
             ?: 0
 
+        val userObj = root["user"] as? JsonObject
+        val user = userObj?.firstString("email")?.let { email ->
+            MobileAuthUser(
+                id = userObj.firstString("id"),
+                email = email,
+                name = userObj.firstString("name")
+            )
+        }
+
         return StatusSummary(
             ok = root["ok"]?.jsonPrimitive?.booleanOrNull ?: true,
             date = root.firstString("todayDate", "today_date")
@@ -270,7 +302,8 @@ object FlexibleParsers {
             latestWeightKg = latestWeightKg,
             pendingWritesCount = pendingWritesCount,
             lastSyncAt = root.firstString("lastSyncAt", "last_sync_at", "syncedAt")
-                ?: (root["lastSync"] as? JsonObject)?.firstString("syncedAt", "synced_at", "lastSyncAt")
+                ?: (root["lastSync"] as? JsonObject)?.firstString("syncedAt", "synced_at", "lastSyncAt"),
+            user = user
         )
     }
 

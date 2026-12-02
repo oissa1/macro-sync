@@ -5,6 +5,7 @@ import com.omarissa.macrosync.data.AppJson
 import com.omarissa.macrosync.data.FlexibleParsers
 import com.omarissa.macrosync.data.HealthConnectSyncRequest
 import com.omarissa.macrosync.data.HealthConnectSyncResponse
+import com.omarissa.macrosync.data.MobileAuthExchangeResult
 import com.omarissa.macrosync.data.NutritionItemDto
 import com.omarissa.macrosync.data.SettingsStore
 import com.omarissa.macrosync.data.SyncAckItemDto
@@ -316,5 +317,73 @@ class SyncModelsTest {
             "MacroFactor_2026_.xlsx",
             ApiClient.sanitizeHeaderFilename("MacroFactor\n2026\u00E9.xlsx")
         )
+    }
+
+    @Test
+    fun mobileAuthExchangeResult_parsesSuccessAndErrorPayloads() {
+        val successRaw = """
+            {
+              "ok": true,
+              "token": "ms_tok_abc123",
+              "user": {
+                "id": "usr-42",
+                "email": "omar@example.com",
+                "name": "Omar Issa"
+              }
+            }
+        """.trimIndent()
+
+        val success = AppJson.decodeFromString<MobileAuthExchangeResult>(successRaw)
+        assertTrue(success.ok)
+        assertEquals("ms_tok_abc123", success.token)
+        assertNotNull(success.user)
+        assertEquals("usr-42", success.user!!.id)
+        assertEquals("omar@example.com", success.user!!.email)
+        assertEquals("Omar Issa", success.user!!.name)
+        assertNull(success.error)
+
+        val errorRaw = """
+            {
+              "ok": false,
+              "error": "Invalid or expired authorization code"
+            }
+        """.trimIndent()
+
+        val failure = AppJson.decodeFromString<MobileAuthExchangeResult>(errorRaw)
+        assertFalse(failure.ok)
+        assertNull(failure.token)
+        assertNull(failure.user)
+        assertEquals("Invalid or expired authorization code", failure.error)
+    }
+
+    @Test
+    fun statusSummary_parsesOptionalUserObject() {
+        val withUserRaw = """
+            {
+              "ok": true,
+              "todayDate": "2026-12-02",
+              "todayCalories": 1500,
+              "user": {
+                "email": "omar@example.com",
+                "name": "Omar Issa"
+              }
+            }
+        """.trimIndent()
+
+        val withUser = FlexibleParsers.parseStatusSummary(withUserRaw)
+        assertNotNull(withUser.user)
+        assertEquals("omar@example.com", withUser.user!!.email)
+        assertEquals("Omar Issa", withUser.user!!.name)
+        assertNull(withUser.user!!.id)
+
+        val withoutUserRaw = """
+            {
+              "ok": true,
+              "todayDate": "2026-12-02"
+            }
+        """.trimIndent()
+
+        val withoutUser = FlexibleParsers.parseStatusSummary(withoutUserRaw)
+        assertNull(withoutUser.user)
     }
 }

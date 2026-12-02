@@ -1,3 +1,10 @@
+import {
+  handleGoogleCallback,
+  handleGoogleLogin,
+  handleMobileExchange,
+  handleMobileLogout,
+  handleWebLogout,
+} from "./google_auth";
 import { jsonResponse } from "./http";
 import { handleMacroFactorImport } from "./import_xlsx";
 import { logError } from "./log";
@@ -32,6 +39,23 @@ const handler: ExportedHandler<Env> = {
       }
       if (path === "/.well-known/oauth-authorization-server") {
         return handleAuthorizationServerMetadata(request, env);
+      }
+
+      // Google Sign-In & Mobile Auth Endpoints
+      if (path === "/auth/google/login") {
+        return await handleGoogleLogin(request, env);
+      }
+      if (path === "/auth/google/callback") {
+        return await handleGoogleCallback(request, env);
+      }
+      if (path === "/auth/mobile/exchange") {
+        return await handleMobileExchange(request, env);
+      }
+      if (path === "/auth/mobile/logout") {
+        return await handleMobileLogout(request, env);
+      }
+      if (path === "/auth/logout") {
+        return handleWebLogout(request);
       }
 
       // OAuth 2.1 Endpoints

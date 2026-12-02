@@ -2,7 +2,7 @@ import * as XLSX from "xlsx";
 import { batchInChunks } from "./db";
 import { BodyTooLargeError, corsPreflight, jsonResponse, readBodyBytesWithLimit } from "./http";
 import { logInfo } from "./log";
-import { verifyDeviceAuth } from "./sync";
+import { verifyDeviceBearer } from "./sync";
 import { getDayOfWeekMon0, isValidDateString } from "./time";
 
 const MAX_IMPORT_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -345,8 +345,9 @@ export async function handleMacroFactorImport(request: Request, env: Env): Promi
   if (request.method === "OPTIONS") return corsPreflight();
   if (request.method !== "POST") return jsonResponse({ ok: false, error: "POST required." }, 405);
 
-  const authErr = await verifyDeviceAuth(request, env);
-  if (authErr) return authErr;
+  const authRes = await verifyDeviceBearer(request, env);
+  if (!authRes.ok) return authRes.response;
+  const { userId } = authRes.auth;
 
   const rawContentType = request.headers.get("Content-Type") ?? "";
   const contentType = rawContentType.toLowerCase();
@@ -401,16 +402,16 @@ export async function handleMacroFactorImport(request: Request, env: Env): Promi
   for (const [dow, tgt] of parsed.targets.entries()) {
     statements.push(
       env.DB.prepare(
-        `INSERT INTO daily_targets (day_of_week, day_type, calories, protein_g, carbs_g, fat_g, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(day_of_week) DO UPDATE SET
+        `INSERT INTO daily_targets (user_id, day_of_week, day_type, calories, protein_g, carbs_g, fat_g, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, day_of_week) DO UPDATE SET
           day_type = COALESCE(excluded.day_type, daily_targets.day_type),
           calories = excluded.calories,
           protein_g = excluded.protein_g,
           carbs_g = excluded.carbs_g,
           fat_g = excluded.fat_g,
           updated_at = excluded.updated_at`,
-      ).bind(dow, tgt.dayType ?? null, tgt.calories, tgt.proteinGrams, tgt.carbsGrams, tgt.fatGrams, nowIso),
+      ).bind(userId, dow, tgt.dayType ?? null, tgt.calories, tgt.proteinGrams, tgt.carbsGrams, tgt.fatGrams, nowIso),
     );
   }
 
@@ -418,9 +419,9 @@ export async function handleMacroFactorImport(request: Request, env: Env): Promi
     statements.push(
       env.DB.prepare(
         `INSERT INTO expenditure_history
-          (date, expenditure_kcal, trend_weight_kg, scale_weight_kg, goal_type, goal_rate_kg_per_week, target_weight_kg, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(date) DO UPDATE SET
+          (user_id, date, expenditure_kcal, trend_weight_kg, scale_weight_kg, goal_type, goal_rate_kg_per_week, target_weight_kg, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, date) DO UPDATE SET
           expenditure_kcal = COALESCE(excluded.expenditure_kcal, expenditure_history.expenditure_kcal),
           trend_weight_kg = COALESCE(excluded.trend_weight_kg, expenditure_history.trend_weight_kg),
           scale_weight_kg = COALESCE(excluded.scale_weight_kg, expenditure_history.scale_weight_kg),
@@ -429,6 +430,7 @@ export async function handleMacroFactorImport(request: Request, env: Env): Promi
           target_weight_kg = COALESCE(excluded.target_weight_kg, expenditure_history.target_weight_kg),
           updated_at = excluded.updated_at`,
       ).bind(
+        userId,
         dateStr,
         exp.expenditureKcal ?? null,
         exp.trendWeightKg ?? null,
@@ -445,22 +447,22 @@ export async function handleMacroFactorImport(request: Request, env: Env): Promi
     const id = `mf-xlsx-${dateStr}`;
     statements.push(
       env.DB.prepare(
-        `INSERT INTO weight_entries (id, date, recorded_at, weight_kg, source_app, deleted, updated_at)
-         VALUES (?, ?, ?, ?, 'macrofactor-xlsx', 0, ?)
-         ON CONFLICT(id) DO UPDATE SET
+        `INSERT INTO weight_entries (user_id, id, date, recorded_at, weight_kg, source_app, deleted, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'macrofactor-xlsx', 0, ?)
+         ON CONFLICT(user_id, id) DO UPDATE SET
           recorded_at = excluded.recorded_at,
           weight_kg = excluded.weight_kg,
           deleted = 0,
           updated_at = excluded.updated_at`,
-      ).bind(id, dateStr, `${dateStr}T00:00:00Z`, weightKg, nowIso),
+      ).bind(userId, id, dateStr, `${dateStr}T00:00:00Z`, weightKg, nowIso),
     );
   }
 
   statements.push(
     env.DB.prepare(
-      `INSERT INTO sync_meta (key, value, updated_at) VALUES ('last_xlsx_import_at', ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    ).bind(nowIso, nowIso),
+      `INSERT INTO sync_meta (user_id, key, value, updated_at) VALUES (?, 'last_xlsx_import_at', ?, ?)
+       ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).bind(userId, nowIso, nowIso),
   );
 
   // Batch in chunks of 100 to stay well within D1 statement batch limits
@@ -469,12 +471,15 @@ export async function handleMacroFactorImport(request: Request, env: Env): Promi
   const latestExp = await env.DB.prepare(
     `SELECT expenditure_kcal, trend_weight_kg
      FROM expenditure_history
-     WHERE expenditure_kcal IS NOT NULL OR trend_weight_kg IS NOT NULL
+     WHERE user_id = ? AND (expenditure_kcal IS NOT NULL OR trend_weight_kg IS NOT NULL)
      ORDER BY date DESC
      LIMIT 1`,
-  ).first<{ expenditure_kcal: number | null; trend_weight_kg: number | null }>();
+  )
+    .bind(userId)
+    .first<{ expenditure_kcal: number | null; trend_weight_kg: number | null }>();
 
   logInfo("macrofactor_xlsx_import", {
+    userId,
     filename,
     sheetsFound: parsed.sheetsFound,
     targetsUpdated: parsed.targets.size,

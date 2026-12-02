@@ -8,6 +8,7 @@ import {
   timingSafeEqualStrings,
   verifyHs256Jwt,
 } from "./crypto";
+import { getWebSession, isEmailAllowed } from "./google_auth";
 import {
   BodyTooLargeError,
   corsPreflight,
@@ -28,7 +29,6 @@ export const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 3600; // 30 days
 export const AUTH_CODE_TTL_SECONDS = 300; // 5 minutes
 export const CSRF_TTL_SECONDS = 600; // 10 minutes
 const MAX_OAUTH_BODY_BYTES = 32 * 1024;
-const OWNER_USER_ID = "owner";
 
 export const TRUSTED_REDIRECT_HOSTS = new Set<string>([
   "gemini.google.com",
@@ -421,10 +421,14 @@ export async function handleRegisterClient(request: Request, env: Env): Promise<
 }
 
 // ---------------------------------------------------------------------------
-// Authorization Endpoint (Consent Screen with OWNER_PASSPHRASE + CSRF)
+// Authorization Endpoint (Consent Screen with Google Session Cookie + CSRF)
 // ---------------------------------------------------------------------------
 
-async function createCsrfToken(db: D1Database, payload: CsrfPayload): Promise<string> {
+async function createCsrfToken(
+  db: D1Database,
+  userId: string,
+  payload: CsrfPayload,
+): Promise<string> {
   const rawToken = randomBase64Url(32);
   const tokenHash = await sha256Hex(rawToken);
   const now = Date.now();
@@ -433,10 +437,10 @@ async function createCsrfToken(db: D1Database, payload: CsrfPayload): Promise<st
 
   await db
     .prepare(
-      `INSERT INTO oauth_csrf_tokens (token_hash, payload_json, expires_at, used_at, created_at)
-       VALUES (?, ?, ?, NULL, ?)`,
+      `INSERT INTO oauth_csrf_tokens (token_hash, user_id, payload_json, expires_at, used_at, created_at)
+       VALUES (?, ?, ?, ?, NULL, ?)`,
     )
-    .bind(tokenHash, JSON.stringify(payload), expiresAt, createdAt)
+    .bind(tokenHash, userId, JSON.stringify(payload), expiresAt, createdAt)
     .run();
 
   return rawToken;
@@ -449,6 +453,9 @@ function renderConsentPage(opts: {
   isTrustedHost: boolean;
   requestedScopes: string[];
   csrfToken: string;
+  userEmail: string;
+  userName: string;
+  switchAccountUrl: string;
   errorMessage?: string;
 }): Response {
   const scopeHtml = opts.requestedScopes
@@ -474,6 +481,8 @@ function renderConsentPage(opts: {
     ? `<div class="error-banner" role="alert">${escapeHtml(opts.errorMessage)}</div>`
     : "";
 
+  const displayName = opts.userName || opts.userEmail;
+
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -492,7 +501,14 @@ function renderConsentPage(opts: {
       border-radius: 14px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,0.4);
     }
     h1 { margin: 0 0 8px; font-size: 22px; color: #f8fafc; }
-    .subtitle { margin: 0 0 18px; font-size: 14px; color: #94a3b8; line-height: 1.5; }
+    .subtitle { margin: 0 0 14px; font-size: 14px; color: #94a3b8; line-height: 1.5; }
+    .account-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 12px; border-radius: 10px; background: #0f172a; border: 1px solid #334155;
+      font-size: 13px; color: #cbd5e1; margin-bottom: 14px; flex-wrap: wrap;
+    }
+    .account-bar a { color: #38bdf8; text-decoration: none; font-weight: 600; white-space: nowrap; }
+    .account-bar a:hover { text-decoration: underline; }
     .badge {
       display: inline-block; font-size: 12px; font-weight: 600; padding: 4px 10px;
       border-radius: 999px; margin-bottom: 16px;
@@ -511,11 +527,6 @@ function renderConsentPage(opts: {
     .scope-title { font-size: 14px; font-weight: 600; color: #f1f5f9; }
     .scope-title code { font-size: 12px; color: #38bdf8; margin-left: 4px; }
     .scope-desc { font-size: 12px; color: #94a3b8; margin-top: 4px; line-height: 1.4; }
-    label.field-label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: #cbd5e1; }
-    input[type="password"] {
-      width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px;
-      border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 14px;
-    }
     .actions { display: flex; gap: 10px; margin-top: 20px; }
     button {
       flex: 1; padding: 11px 16px; border-radius: 8px; font-size: 14px; font-weight: 600;
@@ -534,13 +545,15 @@ function renderConsentPage(opts: {
     <p class="subtitle">
       <strong>${escapeHtml(opts.clientName)}</strong> wants to connect to your Macro-Sync MCP server.
     </p>
+    <div class="account-bar">
+      <span>Signed in as ${escapeHtml(displayName)} (${escapeHtml(opts.userEmail)})</span>
+      <a href="${escapeHtml(opts.switchAccountUrl)}">Switch Google account</a>
+    </div>
     ${trustBadge}
     ${errorBanner}
     <form method="POST" action="/oauth/authorize" autocomplete="off">
       <input type="hidden" name="csrf_token" value="${escapeHtml(opts.csrfToken)}" />
       <div class="scopes">${scopeHtml}</div>
-      <label class="field-label" for="passphrase">Owner Passphrase</label>
-      <input id="passphrase" name="passphrase" type="password" placeholder="Enter your owner passphrase" autofocus />
       <div class="actions">
         <button type="submit" name="decision" value="deny" class="btn-deny">Deny</button>
         <button type="submit" name="decision" value="approve" class="btn-approve">Approve</button>
@@ -630,6 +643,19 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
       }
     }
 
+    const session = await getWebSession(request, env);
+    if (!session) {
+      const nextParam = encodeURIComponent(url.pathname + url.search);
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `/auth/google/login?next=${nextParam}`,
+          "Cache-Control": "no-store",
+          "X-Robots-Tag": "noindex",
+        },
+      });
+    }
+
     const csrfPayload: CsrfPayload = {
       client_id: client.client_id,
       client_name: client.client_name,
@@ -640,8 +666,9 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
       resource: resource ?? "",
       requested_scopes: requestedScopes,
     };
-    const csrfToken = await createCsrfToken(env.DB, csrfPayload);
+    const csrfToken = await createCsrfToken(env.DB, session.userId, csrfPayload);
     const redirectHost = new URL(redirectUri).hostname.toLowerCase();
+    const switchAccountUrl = `/auth/logout?next=${encodeURIComponent(url.pathname + url.search)}`;
 
     return renderConsentPage({
       clientName: client.client_name,
@@ -650,10 +677,22 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
       isTrustedHost: TRUSTED_REDIRECT_HOSTS.has(redirectHost),
       requestedScopes,
       csrfToken,
+      userEmail: session.email,
+      userName: session.name,
+      switchAccountUrl,
     });
   }
 
   if (request.method === "POST") {
+    const session = await getWebSession(request, env);
+    if (!session) {
+      return oauthError(
+        "access_denied",
+        "Your Google sign-in session has expired. Please start authorization again.",
+        401,
+      );
+    }
+
     let rawBody: string;
     try {
       rawBody = await readTextWithLimit(request, MAX_OAUTH_BODY_BYTES);
@@ -667,7 +706,6 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
     const form = new URLSearchParams(rawBody);
     const csrfToken = form.get("csrf_token") ?? "";
     const decision = form.get("decision") ?? "";
-    const passphrase = form.get("passphrase") ?? "";
     const selectedScopes = Array.from(new Set(form.getAll("scopes")));
 
     if (!csrfToken) {
@@ -676,13 +714,18 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
 
     const csrfHash = await sha256Hex(csrfToken);
     const csrfRow = await env.DB.prepare(
-      "SELECT payload_json, expires_at, used_at FROM oauth_csrf_tokens WHERE token_hash = ?",
+      "SELECT user_id, payload_json, expires_at, used_at FROM oauth_csrf_tokens WHERE token_hash = ?",
     )
       .bind(csrfHash)
-      .first<{ payload_json: string; expires_at: string; used_at: string | null }>();
+      .first<{ user_id: string; payload_json: string; expires_at: string; used_at: string | null }>();
 
     const nowIso = new Date().toISOString();
-    if (!csrfRow || csrfRow.used_at !== null || csrfRow.expires_at <= nowIso) {
+    if (
+      !csrfRow ||
+      csrfRow.user_id !== session.userId ||
+      csrfRow.used_at !== null ||
+      csrfRow.expires_at <= nowIso
+    ) {
       return oauthError("invalid_request", "Invalid or expired authorization request.");
     }
 
@@ -693,11 +736,11 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
       return oauthError("invalid_request", "Corrupted authorization request.");
     }
 
-    // Atomically mark CSRF token used (single-use)
+    // Atomically mark CSRF token used (single-use, bound to user_id)
     const markUsed = await env.DB.prepare(
-      "UPDATE oauth_csrf_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL",
+      "UPDATE oauth_csrf_tokens SET used_at = ? WHERE token_hash = ? AND user_id = ? AND used_at IS NULL",
     )
-      .bind(nowIso, csrfHash)
+      .bind(nowIso, csrfHash, session.userId)
       .run();
     if ((markUsed.meta.changes ?? 0) === 0) {
       return oauthError("invalid_request", "Authorization request already processed.");
@@ -714,27 +757,6 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
       const params: Record<string, string> = { error: "access_denied" };
       if (payload.state) params.state = payload.state;
       return Response.redirect(appendQueryParams(payload.redirect_uri, params), 302);
-    }
-
-    const expectedPassphrase = env.OWNER_PASSPHRASE ?? "";
-    if (!expectedPassphrase) {
-      return oauthError("server_error", "OWNER_PASSPHRASE is not configured.", 500);
-    }
-
-    const passphraseValid = await timingSafeEqualStrings(passphrase, expectedPassphrase);
-    if (!passphraseValid) {
-      logWarn("oauth_authorize_bad_passphrase", { clientId: payload.client_id });
-      const freshCsrf = await createCsrfToken(env.DB, payload);
-      const redirectHost = new URL(payload.redirect_uri).hostname.toLowerCase();
-      return renderConsentPage({
-        clientName: payload.client_name,
-        redirectUri: payload.redirect_uri,
-        redirectHost,
-        isTrustedHost: TRUSTED_REDIRECT_HOSTS.has(redirectHost),
-        requestedScopes: payload.requested_scopes,
-        csrfToken: freshCsrf,
-        errorMessage: "Incorrect owner passphrase. Please try again.",
-      });
     }
 
     const validSet = new Set<string>(VALID_SCOPES);
@@ -768,7 +790,7 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
       .bind(
         codeHash,
         client.client_id,
-        OWNER_USER_ID,
+        session.userId,
         payload.redirect_uri,
         approved.join(" "),
         payload.code_challenge,
@@ -778,7 +800,11 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
       )
       .run();
 
-    logInfo("oauth_code_issued", { clientId: client.client_id, scope: approved.join(" ") });
+    logInfo("oauth_code_issued", {
+      clientId: client.client_id,
+      userId: session.userId,
+      scope: approved.join(" "),
+    });
 
     const params: Record<string, string> = { code: rawCode };
     if (payload.state) params.state = payload.state;
@@ -961,12 +987,25 @@ export async function handleTokenEndpoint(request: Request, env: Env): Promise<R
     }
 
     const refreshHash = await sha256Hex(refreshToken);
-    const tokenRow = await env.DB.prepare("SELECT * FROM oauth_refresh_tokens WHERE token_hash = ?")
+    const tokenRow = await env.DB.prepare(
+      `SELECT rt.*, u.email AS user_email
+       FROM oauth_refresh_tokens rt
+       LEFT JOIN users u ON u.id = rt.user_id
+       WHERE rt.token_hash = ?`,
+    )
       .bind(refreshHash)
-      .first<OAuthRefreshRow>();
+      .first<OAuthRefreshRow & { user_email: string | null }>();
 
     if (!tokenRow || tokenRow.client_id !== clientId) {
       return oauthError("invalid_grant", "Invalid refresh token.");
+    }
+
+    if (
+      env.ALLOWED_EMAILS &&
+      env.ALLOWED_EMAILS.trim().length > 0 &&
+      (!tokenRow.user_email || !isEmailAllowed(tokenRow.user_email, env.ALLOWED_EMAILS))
+    ) {
+      return oauthError("invalid_grant", "Account is not authorized.", 403);
     }
 
     if (tokenRow.revoked_at !== null || tokenRow.replaced_by_hash !== null) {

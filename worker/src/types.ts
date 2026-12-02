@@ -80,3 +80,16 @@ export interface AuthContext {
   clientId: string;
   scopes: Set<string>;
 }
+
+export interface DeviceAuthContext {
+  userId: string;
+  email: string;
+  name: string | null;
+  tokenHash: string;
+}
+
+export interface WebSessionUser {
+  userId: string;
+  email: string;
+  name: string;
+}

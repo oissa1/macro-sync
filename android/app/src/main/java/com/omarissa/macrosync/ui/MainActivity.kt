@@ -1,10 +1,15 @@
 package com.omarissa.macrosync.ui
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -19,12 +24,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -51,17 +59,17 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.PermissionController
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.ViewModelProvider
 import com.omarissa.macrosync.data.MacroFactorImportResult
 import com.omarissa.macrosync.data.MacroTotals
+import com.omarissa.macrosync.data.SettingsStore
 import com.omarissa.macrosync.health.HealthConnectAvailability
 import com.omarissa.macrosync.health.HealthConnectHelper
 import com.omarissa.macrosync.ui.theme.MacroSyncTheme
@@ -70,19 +78,81 @@ import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
+    private val viewModel: MainViewModel by lazy {
+        ViewModelProvider(this)[MainViewModel::class.java]
+    }
+
+    private var lastHandledAuthUri: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lastHandledAuthUri = savedInstanceState?.getString(STATE_LAST_HANDLED_AUTH_URI)
+        handleAuthIntent(intent)
+
         setContent {
             MacroSyncTheme {
-                MacroSyncScreen()
+                MacroSyncScreen(
+                    viewModel = viewModel,
+                    onSignInClick = ::launchGoogleSignIn
+                )
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_LAST_HANDLED_AUTH_URI, lastHandledAuthUri)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAuthIntent(intent)
+    }
+
+    private fun handleAuthIntent(intent: Intent?) {
+        if (intent == null) return
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+        val uri: Uri = intent.data ?: return
+        if (uri.scheme == "macrosync" && uri.host == "auth" && uri.path == "/callback") {
+            val uriString = uri.toString()
+            if (uriString == lastHandledAuthUri) {
+                intent.data = null
+                return
+            }
+            lastHandledAuthUri = uriString
+            intent.data = null
+            viewModel.handleAuthCallback(uri)
+        }
+    }
+
+    private fun launchGoogleSignIn() {
+        val uri = viewModel.buildGoogleSignInUri() ?: return
+        val launched = try {
+            CustomTabsIntent.Builder().build().launchUrl(this, uri)
+            true
+        } catch (_: Exception) {
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, uri))
+                true
+            }.getOrDefault(false)
+        }
+        if (!launched) {
+            viewModel.onSignInLaunchFailed("No browser found to open Google sign-in.")
+        }
+    }
+
+    companion object {
+        private const val STATE_LAST_HANDLED_AUTH_URI = "last_handled_auth_uri"
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MacroSyncScreen(viewModel: MainViewModel = viewModel()) {
+private fun MacroSyncScreen(
+    viewModel: MainViewModel,
+    onSignInClick: () -> Unit
+) {
     val state by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -133,6 +203,14 @@ private fun MacroSyncScreen(viewModel: MainViewModel = viewModel()) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            AccountCard(
+                state = state,
+                onSignInClick = onSignInClick,
+                onSignOutClick = viewModel::signOut,
+                onUrlChange = viewModel::onServerUrlChanged,
+                onSaveUrl = viewModel::saveServerUrl
+            )
+
             LiveStatusCard(
                 state = state,
                 onSyncNow = { viewModel.triggerSyncNow() },
@@ -160,13 +238,148 @@ private fun MacroSyncScreen(viewModel: MainViewModel = viewModel()) {
                 }
             )
 
-            ConnectionSettingsCard(
-                state = state,
-                onUrlChange = viewModel::onServerUrlChanged,
-                onTokenChange = viewModel::onTokenChanged,
-                onSave = viewModel::saveConnectionSettings,
-                onBackgroundSyncToggle = viewModel::setBackgroundSyncEnabled
+            BackgroundSyncCard(
+                enabled = state.backgroundSyncEnabled,
+                onToggle = viewModel::setBackgroundSyncEnabled
             )
+        }
+    }
+}
+
+@Composable
+private fun AccountCard(
+    state: MainUiState,
+    onSignInClick: () -> Unit,
+    onSignOutClick: () -> Unit,
+    onUrlChange: (String) -> Unit,
+    onSaveUrl: () -> Unit
+) {
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+    val showAdvanced = advancedExpanded || state.serverUrlError != null
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Account",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            if (state.isSignedIn) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AccountCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(36.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (!state.userName.isNullOrBlank()) {
+                            Text(
+                                text = state.userName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Text(
+                            text = state.userEmail ?: "Signed in",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onSignOutClick,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Logout,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text("Sign out")
+                }
+            } else {
+                Text(
+                    text = "Sign in with Google to sync Health Connect data and MacroFactor exports.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Button(
+                    onClick = onSignInClick,
+                    enabled = !state.isSigningIn,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (state.isSigningIn) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Login,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(if (state.isSigningIn) "Signing in…" else "Sign in with Google")
+                }
+            }
+
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { advancedExpanded = !showAdvanced }
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Advanced: Server URL",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Icon(
+                    imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (showAdvanced) "Collapse server URL" else "Expand server URL",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            AnimatedVisibility(visible = showAdvanced) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = state.serverUrl,
+                        onValueChange = onUrlChange,
+                        label = { Text("Server URL") },
+                        placeholder = { Text(SettingsStore.DEFAULT_SERVER_URL) },
+                        isError = state.serverUrlError != null,
+                        supportingText = state.serverUrlError?.let { err -> { Text(err) } },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = onSaveUrl,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Save Server URL")
+                    }
+                }
+            }
         }
     }
 }
@@ -203,9 +416,9 @@ private fun LiveStatusCard(
                 }
             }
 
-            if (!state.isConfigured) {
+            if (!state.isSignedIn) {
                 Text(
-                    text = "Enter your Cloudflare Worker URL and Device Sync Token below to connect.",
+                    text = "Sign in with Google above to view your daily macros and sync Health Connect.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -224,7 +437,7 @@ private fun LiveStatusCard(
                     MacroProgressSection(consumed = consumed, target = target)
                 } else {
                     Text(
-                        text = "No nutrition summary yet. Tap Sync Now or import a MacroFactor export.",
+                        text = "No nutrition summary yet. Tap Sync Now or pick a MacroFactor export.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -280,14 +493,11 @@ private fun LiveStatusCard(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = onSyncNow,
-                    enabled = state.isConfigured && !state.isSyncing,
-                    modifier = Modifier.weight(1f)
+                    enabled = state.isSignedIn && !state.isSyncing,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     if (state.isSyncing) {
                         CircularProgressIndicator(
@@ -304,8 +514,8 @@ private fun LiveStatusCard(
 
                 OutlinedButton(
                     onClick = onPickExport,
-                    enabled = state.isConfigured && !state.isImporting,
-                    modifier = Modifier.weight(1f)
+                    enabled = state.isSignedIn && !state.isImporting,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     if (state.isImporting) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -313,7 +523,7 @@ private fun LiveStatusCard(
                         Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
                     Spacer(modifier = Modifier.size(6.dp))
-                    Text(if (state.isImporting) "Uploading…" else "Import .xlsx")
+                    Text(if (state.isImporting) "Uploading…" else "Pick MacroFactor Export (.xlsx)")
                 }
             }
         }
@@ -506,89 +716,34 @@ private fun PermissionsCard(
 }
 
 @Composable
-private fun ConnectionSettingsCard(
-    state: MainUiState,
-    onUrlChange: (String) -> Unit,
-    onTokenChange: (String) -> Unit,
-    onSave: () -> Unit,
-    onBackgroundSyncToggle: (Boolean) -> Unit
+private fun BackgroundSyncCard(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit
 ) {
-    var tokenVisible by remember { mutableStateOf(false) }
-
     Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Connection Settings",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-
-            OutlinedTextField(
-                value = state.serverUrl,
-                onValueChange = onUrlChange,
-                label = { Text("Worker Server URL") },
-                placeholder = { Text("https://macro-sync.<subdomain>.workers.dev") },
-                isError = state.serverUrlError != null,
-                supportingText = state.serverUrlError?.let { err -> { Text(err) } },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            OutlinedTextField(
-                value = state.deviceSyncToken,
-                onValueChange = onTokenChange,
-                label = { Text("Device Sync Token") },
-                singleLine = true,
-                visualTransformation = if (tokenVisible) {
-                    VisualTransformation.None
-                } else {
-                    PasswordVisualTransformation()
-                },
-                trailingIcon = {
-                    IconButton(onClick = { tokenVisible = !tokenVisible }) {
-                        Icon(
-                            imageVector = if (tokenVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = if (tokenVisible) "Hide token" else "Show token"
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Button(
-                onClick = onSave,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Save Connection")
-            }
-
-            HorizontalDivider()
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Background Sync (Every 15 min)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "Uses WorkManager when connected to the network",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = state.backgroundSyncEnabled,
-                    onCheckedChange = onBackgroundSyncToggle
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Background Sync (Every 15 min)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "Uses WorkManager when connected to the network",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle
+            )
         }
     }
 }

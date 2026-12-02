@@ -29,9 +29,10 @@
     "MCP_PUBLIC_URL": "https://macros.omarissa.dev"
   }
   // Required runtime secrets (set via `wrangler secret put <NAME>` or `.dev.vars` locally):
-  // - JWT_SECRET          : High-entropy random string for signing OAuth 2.1 HS256 JWTs
-  // - OWNER_PASSPHRASE    : Passphrase required on the OAuth /oauth/authorize consent screen
-  // - DEVICE_SYNC_TOKEN   : Bearer token used by the Android companion app for /api/* routes
+  // - JWT_SECRET           : High-entropy random string for signing OAuth 2.1 & web session HS256 JWTs
+  // - GOOGLE_CLIENT_ID     : Google OAuth 2.0 Web Client ID (dedicated to Macro-Sync)
+  // - GOOGLE_CLIENT_SECRET : Google OAuth 2.0 Web Client Secret
   // Optional runtime variable/secret:
-  // - MCP_PUBLIC_URL      : Public base URL (e.g. https://macro-sync-worker.<subdom>.workers.dev)
+  // - ALLOWED_EMAILS       : Comma-separated allowlist of verified Google emails (if unset/blank, any verified Google email is allowed)
+  // - MCP_PUBLIC_URL       : Public base URL (e.g. https://macros.omarissa.dev)
 }

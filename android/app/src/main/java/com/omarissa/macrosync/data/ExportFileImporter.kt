@@ -21,7 +21,7 @@ class ExportFileImporter(
             return MacroFactorImportResult(
                 ok = false,
                 filename = filename,
-                error = "Configure Server URL and Device Sync Token in MacroSync first."
+                error = "Sign in with Google in MacroSync first."
             )
         }
 

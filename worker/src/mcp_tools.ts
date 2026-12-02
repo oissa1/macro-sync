@@ -317,9 +317,10 @@ export function validateSchema(schema: JsonSchema, value: unknown, where = "argu
 async function resolveDateArg(
   db: D1Database,
   env: Env,
+  userId: string,
   rawDate: unknown,
 ): Promise<{ date: string; timezone: string }> {
-  const timezone = await getUserTimezone(db, env);
+  const timezone = await getUserTimezone(db, env, userId);
   if (rawDate === undefined || rawDate === null || rawDate === "") {
     return { date: formatDateInTimezone(new Date(), timezone), timezone };
   }
@@ -331,17 +332,20 @@ async function resolveDateArg(
 
 async function getPendingNutritionForDate(
   db: D1Database,
+  userId: string,
   dateStr: string,
 ): Promise<Array<{ id: string; createdAt: string; hcRecordId: string | null; payload: PendingNutritionPayload }>> {
   const rows = await db
     .prepare(
       `SELECT id, payload_json, created_at, hc_record_id
        FROM pending_writes
-       WHERE status = 'pending'
+       WHERE user_id = ?
+         AND status = 'pending'
          AND kind = 'nutrition'
-         AND (hc_record_id IS NULL OR hc_record_id NOT IN (SELECT id FROM nutrition_entries WHERE deleted = 0))
+         AND (hc_record_id IS NULL OR hc_record_id NOT IN (SELECT id FROM nutrition_entries WHERE user_id = ? AND deleted = 0))
        ORDER BY created_at ASC`,
     )
+    .bind(userId, userId)
     .all<Pick<PendingWriteRow, "id" | "payload_json" | "created_at" | "hc_record_id">>();
 
   const out: Array<{ id: string; createdAt: string; hcRecordId: string | null; payload: PendingNutritionPayload }> = [];
@@ -358,7 +362,13 @@ async function getPendingNutritionForDate(
   return out;
 }
 
-async function buildDaySummary(db: D1Database, env: Env, dateStr: string, timezone: string) {
+async function buildDaySummary(
+  db: D1Database,
+  _env: Env,
+  userId: string,
+  dateStr: string,
+  timezone: string,
+) {
   const dow = getDayOfWeekMon0(dateStr);
 
   const [syncedMealsRes, pendingMeals, targetRow, latestExp, latestWeight, metaRows] =
@@ -366,34 +376,39 @@ async function buildDaySummary(db: D1Database, env: Env, dateStr: string, timezo
       db
         .prepare(
           `SELECT * FROM nutrition_entries
-           WHERE date = ? AND deleted = 0
+           WHERE user_id = ? AND date = ? AND deleted = 0
            ORDER BY start_time ASC`,
         )
-        .bind(dateStr)
+        .bind(userId, dateStr)
         .all<NutritionEntryRow>(),
-      getPendingNutritionForDate(db, dateStr),
+      getPendingNutritionForDate(db, userId, dateStr),
       db
-        .prepare("SELECT * FROM daily_targets WHERE day_of_week = ?")
-        .bind(dow)
+        .prepare("SELECT * FROM daily_targets WHERE user_id = ? AND day_of_week = ?")
+        .bind(userId, dow)
         .first<DailyTargetRow>(),
       db
         .prepare(
           `SELECT * FROM expenditure_history
-           WHERE expenditure_kcal IS NOT NULL OR trend_weight_kg IS NOT NULL
+           WHERE user_id = ? AND (expenditure_kcal IS NOT NULL OR trend_weight_kg IS NOT NULL)
            ORDER BY date DESC
            LIMIT 1`,
         )
+        .bind(userId)
         .first<ExpenditureRow>(),
       db
         .prepare(
           `SELECT * FROM weight_entries
-           WHERE deleted = 0
+           WHERE user_id = ? AND deleted = 0
            ORDER BY date DESC, recorded_at DESC
            LIMIT 1`,
         )
+        .bind(userId)
         .first<WeightEntryRow>(),
       db
-        .prepare("SELECT key, value FROM sync_meta WHERE key IN ('last_hc_sync_at', 'last_xlsx_import_at')")
+        .prepare(
+          "SELECT key, value FROM sync_meta WHERE user_id = ? AND key IN ('last_hc_sync_at', 'last_xlsx_import_at')",
+        )
+        .bind(userId)
         .all<{ key: string; value: string }>(),
     ]);
 
@@ -527,6 +542,7 @@ export async function dispatchTool(
   name: string,
   args: Record<string, unknown>,
   env: Env,
+  userId: string,
 ): Promise<Record<string, unknown>> {
   const tool = TOOLS_BY_NAME.get(name);
   if (!tool) {
@@ -536,19 +552,19 @@ export async function dispatchTool(
 
   switch (name) {
     case "get_today_summary": {
-      const { date, timezone } = await resolveDateArg(env.DB, env, args.date);
-      return buildDaySummary(env.DB, env, date, timezone);
+      const { date, timezone } = await resolveDateArg(env.DB, env, userId, args.date);
+      return buildDaySummary(env.DB, env, userId, date, timezone);
     }
 
     case "get_food_log": {
-      const { date, timezone } = await resolveDateArg(env.DB, env, args.date);
+      const { date, timezone } = await resolveDateArg(env.DB, env, userId, args.date);
       const [syncedRes, pending] = await Promise.all([
         env.DB.prepare(
-          "SELECT * FROM nutrition_entries WHERE date = ? AND deleted = 0 ORDER BY start_time ASC",
+          "SELECT * FROM nutrition_entries WHERE user_id = ? AND date = ? AND deleted = 0 ORDER BY start_time ASC",
         )
-          .bind(date)
+          .bind(userId, date)
           .all<NutritionEntryRow>(),
-        getPendingNutritionForDate(env.DB, date),
+        getPendingNutritionForDate(env.DB, userId, date),
       ]);
 
       return {
@@ -595,11 +611,11 @@ export async function dispatchTool(
             SUM(COALESCE(fiber_g, 0)) AS fiber_g,
             COUNT(*) AS entry_count
            FROM nutrition_entries
-           WHERE date >= ? AND date <= ? AND deleted = 0
+           WHERE user_id = ? AND date >= ? AND date <= ? AND deleted = 0
            GROUP BY date
            ORDER BY date ASC`,
         )
-          .bind(startDate, endDate)
+          .bind(userId, startDate, endDate)
           .all<{
             date: string;
             calories: number;
@@ -609,14 +625,19 @@ export async function dispatchTool(
             fiber_g: number;
             entry_count: number;
           }>(),
-        env.DB.prepare("SELECT * FROM daily_targets").all<DailyTargetRow>(),
+        env.DB.prepare("SELECT * FROM daily_targets WHERE user_id = ?")
+          .bind(userId)
+          .all<DailyTargetRow>(),
         env.DB.prepare(
           `SELECT payload_json
            FROM pending_writes
-           WHERE status = 'pending'
+           WHERE user_id = ?
+             AND status = 'pending'
              AND kind = 'nutrition'
-             AND (hc_record_id IS NULL OR hc_record_id NOT IN (SELECT id FROM nutrition_entries WHERE deleted = 0))`,
-        ).all<{ payload_json: string }>(),
+             AND (hc_record_id IS NULL OR hc_record_id NOT IN (SELECT id FROM nutrition_entries WHERE user_id = ? AND deleted = 0))`,
+        )
+          .bind(userId, userId)
+          .all<{ payload_json: string }>(),
       ]);
 
       const targetsByDow = new Map<number, DailyTargetRow>();
@@ -705,19 +726,21 @@ export async function dispatchTool(
 
     case "get_targets_and_expenditure": {
       const days = typeof args.days === "number" ? args.days : 30;
-      const timezone = await getUserTimezone(env.DB, env);
+      const timezone = await getUserTimezone(env.DB, env, userId);
       const todayDate = formatDateInTimezone(new Date(), timezone);
       const sinceDate = addDays(todayDate, -(days - 1));
 
       const [targetsRes, expRes] = await Promise.all([
-        env.DB.prepare("SELECT * FROM daily_targets ORDER BY day_of_week ASC").all<DailyTargetRow>(),
+        env.DB.prepare("SELECT * FROM daily_targets WHERE user_id = ? ORDER BY day_of_week ASC")
+          .bind(userId)
+          .all<DailyTargetRow>(),
         env.DB.prepare(
           `SELECT * FROM expenditure_history
-           WHERE date >= ?
+           WHERE user_id = ? AND date >= ?
            ORDER BY date DESC
            LIMIT ?`,
         )
-          .bind(sinceDate, days)
+          .bind(userId, sinceDate, days)
           .all<ExpenditureRow>(),
       ]);
 
@@ -779,18 +802,18 @@ export async function dispatchTool(
       const [weightsRes, expRes] = await Promise.all([
         env.DB.prepare(
           `SELECT * FROM weight_entries
-           WHERE date >= ? AND date <= ? AND deleted = 0
+           WHERE user_id = ? AND date >= ? AND date <= ? AND deleted = 0
            ORDER BY date ASC, recorded_at ASC`,
         )
-          .bind(startDate, endDate)
+          .bind(userId, startDate, endDate)
           .all<WeightEntryRow>(),
         env.DB.prepare(
           `SELECT date, trend_weight_kg, scale_weight_kg
            FROM expenditure_history
-           WHERE date >= ? AND date <= ?
+           WHERE user_id = ? AND date >= ? AND date <= ?
            ORDER BY date ASC`,
         )
-          .bind(startDate, endDate)
+          .bind(userId, startDate, endDate)
           .all<Pick<ExpenditureRow, "date" | "trend_weight_kg" | "scale_weight_kg">>(),
       ]);
 
@@ -816,7 +839,7 @@ export async function dispatchTool(
     }
 
     case "log_food": {
-      const { date, timezone } = await resolveDateArg(env.DB, env, args.date);
+      const { date, timezone } = await resolveDateArg(env.DB, env, userId, args.date);
       const startTime = buildRecordedIsoTimestamp(
         date,
         typeof args.time === "string" ? args.time : undefined,
@@ -838,15 +861,15 @@ export async function dispatchTool(
       const nowIso = new Date().toISOString();
 
       await env.DB.prepare(
-        `INSERT INTO pending_writes (id, kind, payload_json, status, hc_record_id, error, created_at, updated_at)
-         VALUES (?, 'nutrition', ?, 'pending', NULL, NULL, ?, ?)`,
+        `INSERT INTO pending_writes (id, user_id, kind, payload_json, status, hc_record_id, error, created_at, updated_at)
+         VALUES (?, ?, 'nutrition', ?, 'pending', NULL, NULL, ?, ?)`,
       )
-        .bind(id, JSON.stringify(payload), nowIso, nowIso)
+        .bind(id, userId, JSON.stringify(payload), nowIso, nowIso)
         .run();
 
-      logInfo("mcp_log_food_queued", { id, date, calories: payload.calories });
+      logInfo("mcp_log_food_queued", { userId, id, date, calories: payload.calories });
 
-      const updatedSummary = await buildDaySummary(env.DB, env, date, timezone);
+      const updatedSummary = await buildDaySummary(env.DB, env, userId, date, timezone);
       return {
         queued: true,
         pendingWriteId: id,
@@ -870,7 +893,7 @@ export async function dispatchTool(
         ? round2(Number(args.weightKg))
         : round2(Number(args.weightLbs) / LBS_PER_KG);
 
-      const { date, timezone } = await resolveDateArg(env.DB, env, args.date);
+      const { date, timezone } = await resolveDateArg(env.DB, env, userId, args.date);
       const recordedAt = buildRecordedIsoTimestamp(
         date,
         typeof args.time === "string" ? args.time : undefined,
@@ -887,13 +910,13 @@ export async function dispatchTool(
       const nowIso = new Date().toISOString();
 
       await env.DB.prepare(
-        `INSERT INTO pending_writes (id, kind, payload_json, status, hc_record_id, error, created_at, updated_at)
-         VALUES (?, 'weight', ?, 'pending', NULL, NULL, ?, ?)`,
+        `INSERT INTO pending_writes (id, user_id, kind, payload_json, status, hc_record_id, error, created_at, updated_at)
+         VALUES (?, ?, 'weight', ?, 'pending', NULL, NULL, ?, ?)`,
       )
-        .bind(id, JSON.stringify(payload), nowIso, nowIso)
+        .bind(id, userId, JSON.stringify(payload), nowIso, nowIso)
         .run();
 
-      logInfo("mcp_log_weight_queued", { id, date, weightKg });
+      logInfo("mcp_log_weight_queued", { userId, id, date, weightKg });
 
       return {
         queued: true,
@@ -906,7 +929,7 @@ export async function dispatchTool(
     }
 
     case "update_targets_and_expenditure": {
-      const { date } = await resolveDateArg(env.DB, env, args.date);
+      const { date } = await resolveDateArg(env.DB, env, userId, args.date);
       const nowIso = new Date().toISOString();
       const statements: D1PreparedStatement[] = [];
       let targetsUpdated = 0;
@@ -969,9 +992,9 @@ export async function dispatchTool(
         for (const row of rowsToWrite) {
           statements.push(
             env.DB.prepare(
-              `INSERT INTO daily_targets (day_of_week, day_type, calories, protein_g, carbs_g, fat_g, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(day_of_week) DO UPDATE SET
+              `INSERT INTO daily_targets (user_id, day_of_week, day_type, calories, protein_g, carbs_g, fat_g, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(user_id, day_of_week) DO UPDATE SET
                 day_type = COALESCE(excluded.day_type, daily_targets.day_type),
                 calories = excluded.calories,
                 protein_g = excluded.protein_g,
@@ -979,6 +1002,7 @@ export async function dispatchTool(
                 fat_g = excluded.fat_g,
                 updated_at = excluded.updated_at`,
             ).bind(
+              userId,
               row.dayOfWeek,
               row.dayType ?? null,
               row.calories,
@@ -1003,9 +1027,9 @@ export async function dispatchTool(
         statements.push(
           env.DB.prepare(
             `INSERT INTO expenditure_history
-              (date, expenditure_kcal, trend_weight_kg, scale_weight_kg, goal_type, goal_rate_kg_per_week, target_weight_kg, updated_at)
-             VALUES (?, ?, ?, NULL, ?, ?, ?, ?)
-             ON CONFLICT(date) DO UPDATE SET
+              (user_id, date, expenditure_kcal, trend_weight_kg, scale_weight_kg, goal_type, goal_rate_kg_per_week, target_weight_kg, updated_at)
+             VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)
+             ON CONFLICT(user_id, date) DO UPDATE SET
               expenditure_kcal = COALESCE(excluded.expenditure_kcal, expenditure_history.expenditure_kcal),
               trend_weight_kg = COALESCE(excluded.trend_weight_kg, expenditure_history.trend_weight_kg),
               goal_type = COALESCE(excluded.goal_type, expenditure_history.goal_type),
@@ -1013,6 +1037,7 @@ export async function dispatchTool(
               target_weight_kg = COALESCE(excluded.target_weight_kg, expenditure_history.target_weight_kg),
               updated_at = excluded.updated_at`,
           ).bind(
+            userId,
             date,
             typeof args.expenditureKcal === "number" ? args.expenditureKcal : null,
             typeof args.trendWeightKg === "number" ? args.trendWeightKg : null,
@@ -1031,7 +1056,12 @@ export async function dispatchTool(
       }
 
       await env.DB.batch(statements);
-      logInfo("mcp_targets_expenditure_updated", { targetsUpdated, expenditureUpdated: hasExpFields, date });
+      logInfo("mcp_targets_expenditure_updated", {
+        userId,
+        targetsUpdated,
+        expenditureUpdated: hasExpFields,
+        date,
+      });
 
       return {
         updated: true,

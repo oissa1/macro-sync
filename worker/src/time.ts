@@ -141,9 +141,14 @@ export function buildRecordedIsoTimestamp(
   return zonedWallClockToUtcIso(year, month, day, 12, 0, 0, tz);
 }
 
-export async function getUserTimezone(db: D1Database, env: Env): Promise<string> {
+export async function getUserTimezone(
+  db: D1Database,
+  env: Env,
+  userId: string,
+): Promise<string> {
   const row = await db
-    .prepare("SELECT value FROM sync_meta WHERE key = 'timezone'")
+    .prepare("SELECT value FROM sync_meta WHERE user_id = ? AND key = 'timezone'")
+    .bind(userId)
     .first<{ value: string }>();
   const candidate = (row?.value ?? "").trim();
   if (candidate && isValidTimezone(candidate)) {

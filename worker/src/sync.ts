@@ -1,5 +1,6 @@
-import { timingSafeEqualStrings } from "./crypto";
+import { sha256Hex } from "./crypto";
 import { batchInChunks } from "./db";
+import { isEmailAllowed } from "./google_auth";
 import { BodyTooLargeError, corsPreflight, jsonResponse, readTextWithLimit } from "./http";
 import { logInfo, logWarn } from "./log";
 import {
@@ -11,6 +12,7 @@ import {
 } from "./time";
 import type {
   DailyTargetRow,
+  DeviceAuthContext,
   ExpenditureRow,
   PendingNutritionPayload,
   PendingWeightPayload,
@@ -20,28 +22,72 @@ import type {
 
 const MAX_SYNC_BODY_BYTES = 5 * 1024 * 1024; // 5 MB
 
-export async function verifyDeviceAuth(request: Request, env: Env): Promise<Response | null> {
-  const expected = env.DEVICE_SYNC_TOKEN ?? "";
-  if (!expected) {
-    return jsonResponse({ ok: false, error: "DEVICE_SYNC_TOKEN is not configured." }, 500);
-  }
+export type DeviceAuthResult =
+  | { ok: true; auth: DeviceAuthContext }
+  | { ok: false; response: Response };
+
+export async function verifyDeviceBearer(
+  request: Request,
+  env: Env,
+): Promise<DeviceAuthResult> {
   const header = request.headers.get("Authorization") ?? "";
   const trimmed = header.trim();
   const spaceIdx = trimmed.indexOf(" ");
   if (spaceIdx <= 0) {
-    return jsonResponse({ ok: false, error: "Missing or malformed Authorization header." }, 401);
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "Missing or malformed Authorization header." }, 401),
+    };
   }
   const scheme = trimmed.slice(0, spaceIdx).toLowerCase();
   const token = trimmed.slice(spaceIdx + 1).trim();
   if (scheme !== "bearer" || !token) {
-    return jsonResponse({ ok: false, error: "Invalid Bearer token." }, 401);
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "Invalid Bearer token." }, 401),
+    };
   }
-  const ok = await timingSafeEqualStrings(token, expected);
-  if (!ok) {
+
+  const tokenHash = await sha256Hex(token);
+  const row = await env.DB.prepare(
+    `SELECT dt.token_hash, dt.user_id, u.email, u.name
+     FROM device_tokens dt
+     JOIN users u ON u.id = dt.user_id
+     WHERE dt.token_hash = ? AND dt.revoked_at IS NULL`,
+  )
+    .bind(tokenHash)
+    .first<{ token_hash: string; user_id: string; email: string; name: string | null }>();
+
+  if (!row) {
     logWarn("device_auth_failed", { path: new URL(request.url).pathname });
-    return jsonResponse({ ok: false, error: "Unauthorized." }, 401);
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "Unauthorized." }, 401),
+    };
   }
-  return null;
+
+  if (!isEmailAllowed(row.email, env.ALLOWED_EMAILS)) {
+    logWarn("device_auth_email_blocked", { userId: row.user_id, email: row.email });
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "Forbidden." }, 403),
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  await env.DB.prepare("UPDATE device_tokens SET last_used_at = ? WHERE token_hash = ?")
+    .bind(nowIso, tokenHash)
+    .run();
+
+  return {
+    ok: true,
+    auth: {
+      userId: row.user_id,
+      email: row.email,
+      name: row.name,
+      tokenHash: row.token_hash,
+    },
+  };
 }
 
 interface SyncNutritionItem {
@@ -84,8 +130,9 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
   if (request.method === "OPTIONS") return corsPreflight();
   if (request.method !== "POST") return jsonResponse({ ok: false, error: "POST required." }, 405);
 
-  const authErr = await verifyDeviceAuth(request, env);
-  if (authErr) return authErr;
+  const authRes = await verifyDeviceBearer(request, env);
+  if (!authRes.ok) return authRes.response;
+  const { userId } = authRes.auth;
 
   let rawText: string;
   try {
@@ -141,9 +188,9 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
       statements.push(
         env.DB.prepare(
           `INSERT INTO nutrition_entries
-            (id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, source_app, deleted, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-           ON CONFLICT(id) DO UPDATE SET
+            (user_id, id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, source_app, deleted, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+           ON CONFLICT(user_id, id) DO UPDATE SET
             date = excluded.date,
             start_time = excluded.start_time,
             end_time = excluded.end_time,
@@ -158,6 +205,7 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
             deleted = 0,
             updated_at = excluded.updated_at`,
         ).bind(
+          userId,
           item.hcRecordId.trim(),
           item.date,
           item.startTime.trim(),
@@ -195,9 +243,9 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
       statements.push(
         env.DB.prepare(
           `INSERT INTO weight_entries
-            (id, date, recorded_at, weight_kg, source_app, deleted, updated_at)
-           VALUES (?, ?, ?, ?, ?, 0, ?)
-           ON CONFLICT(id) DO UPDATE SET
+            (user_id, id, date, recorded_at, weight_kg, source_app, deleted, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+           ON CONFLICT(user_id, id) DO UPDATE SET
             date = excluded.date,
             recorded_at = excluded.recorded_at,
             weight_kg = excluded.weight_kg,
@@ -205,6 +253,7 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
             deleted = 0,
             updated_at = excluded.updated_at`,
         ).bind(
+          userId,
           item.hcRecordId.trim(),
           item.date,
           item.recordedAt.trim(),
@@ -222,8 +271,8 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
       if (typeof id !== "string" || !id.trim()) continue;
       statements.push(
         env.DB.prepare(
-          "UPDATE nutrition_entries SET deleted = 1, updated_at = ? WHERE id = ?",
-        ).bind(nowIso, id.trim()),
+          "UPDATE nutrition_entries SET deleted = 1, updated_at = ? WHERE user_id = ? AND id = ?",
+        ).bind(nowIso, userId, id.trim()),
       );
       deletedNutrition++;
     }
@@ -234,8 +283,8 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
       if (typeof id !== "string" || !id.trim()) continue;
       statements.push(
         env.DB.prepare(
-          "UPDATE weight_entries SET deleted = 1, updated_at = ? WHERE id = ?",
-        ).bind(nowIso, id.trim()),
+          "UPDATE weight_entries SET deleted = 1, updated_at = ? WHERE user_id = ? AND id = ?",
+        ).bind(nowIso, userId, id.trim()),
       );
       deletedWeights++;
     }
@@ -243,17 +292,17 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
 
   statements.push(
     env.DB.prepare(
-      `INSERT INTO sync_meta (key, value, updated_at) VALUES ('last_hc_sync_at', ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    ).bind(syncedAt, nowIso),
+      `INSERT INTO sync_meta (user_id, key, value, updated_at) VALUES (?, 'last_hc_sync_at', ?, ?)
+       ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).bind(userId, syncedAt, nowIso),
   );
 
   if (typeof body.timezone === "string" && isValidTimezone(body.timezone.trim())) {
     statements.push(
       env.DB.prepare(
-        `INSERT INTO sync_meta (key, value, updated_at) VALUES ('timezone', ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-      ).bind(body.timezone.trim(), nowIso),
+        `INSERT INTO sync_meta (user_id, key, value, updated_at) VALUES (?, 'timezone', ?, ?)
+         ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      ).bind(userId, body.timezone.trim(), nowIso),
     );
   }
 
@@ -264,9 +313,11 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
   const pendingResult = await env.DB.prepare(
     `SELECT id, kind, payload_json, created_at
      FROM pending_writes
-     WHERE status = 'pending'
+     WHERE user_id = ? AND status = 'pending'
      ORDER BY created_at ASC`,
-  ).all<Pick<PendingWriteRow, "id" | "kind" | "payload_json" | "created_at">>();
+  )
+    .bind(userId)
+    .all<Pick<PendingWriteRow, "id" | "kind" | "payload_json" | "created_at">>();
 
   const pendingWrites = (pendingResult.results ?? []).map((row) => {
     let payload: unknown = {};
@@ -284,6 +335,7 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
   });
 
   logInfo("health_connect_sync", {
+    userId,
     upsertedNutrition,
     upsertedWeights,
     deletedNutrition,
@@ -312,8 +364,9 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
   if (request.method === "OPTIONS") return corsPreflight();
   if (request.method !== "POST") return jsonResponse({ ok: false, error: "POST required." }, 405);
 
-  const authErr = await verifyDeviceAuth(request, env);
-  if (authErr) return authErr;
+  const authRes = await verifyDeviceBearer(request, env);
+  if (!authRes.ok) return authRes.response;
+  const { userId } = authRes.auth;
 
   let rawText: string;
   try {
@@ -359,9 +412,9 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
 
     if (item.status === "applied" && hcRecordId) {
       const pendingRow = await env.DB.prepare(
-        "SELECT kind, payload_json FROM pending_writes WHERE id = ? AND status = 'pending'",
+        "SELECT kind, payload_json FROM pending_writes WHERE id = ? AND user_id = ? AND status = 'pending'",
       )
-        .bind(pendingId)
+        .bind(pendingId, userId)
         .first<Pick<PendingWriteRow, "kind" | "payload_json">>();
 
       if (pendingRow) {
@@ -386,10 +439,11 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
               statements.push(
                 env.DB.prepare(
                   `INSERT INTO nutrition_entries
-                    (id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, source_app, deleted, updated_at)
-                   VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'macro-sync-pending', 0, ?)
-                   ON CONFLICT(id) DO NOTHING`,
+                    (user_id, id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, source_app, deleted, updated_at)
+                   VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'macro-sync-pending', 0, ?)
+                   ON CONFLICT(user_id, id) DO NOTHING`,
                 ).bind(
+                  userId,
                   hcRecordId,
                   payload.date,
                   payload.startTime.trim(),
@@ -419,10 +473,17 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
               statements.push(
                 env.DB.prepare(
                   `INSERT INTO weight_entries
-                    (id, date, recorded_at, weight_kg, source_app, deleted, updated_at)
-                   VALUES (?, ?, ?, ?, 'macro-sync-pending', 0, ?)
-                   ON CONFLICT(id) DO NOTHING`,
-                ).bind(hcRecordId, payload.date, payload.recordedAt.trim(), payload.weightKg, nowIso),
+                    (user_id, id, date, recorded_at, weight_kg, source_app, deleted, updated_at)
+                   VALUES (?, ?, ?, ?, ?, 'macro-sync-pending', 0, ?)
+                   ON CONFLICT(user_id, id) DO NOTHING`,
+                ).bind(
+                  userId,
+                  hcRecordId,
+                  payload.date,
+                  payload.recordedAt.trim(),
+                  payload.weightKg,
+                  nowIso,
+                ),
               );
             }
           }
@@ -436,13 +497,14 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
       env.DB.prepare(
         `UPDATE pending_writes
          SET status = ?, hc_record_id = ?, error = ?, updated_at = ?
-         WHERE id = ? AND status = 'pending'`,
+         WHERE id = ? AND user_id = ? AND status = 'pending'`,
       ).bind(
         item.status,
         hcRecordId,
         typeof item.error === "string" ? item.error.slice(0, 500) : null,
         nowIso,
         pendingId,
+        userId,
       ),
     );
     acknowledged++;
@@ -452,7 +514,7 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
     await batchInChunks(env.DB, statements, 100);
   }
 
-  logInfo("sync_ack", { acknowledged });
+  logInfo("sync_ack", { userId, acknowledged });
   return jsonResponse({ ok: true, acknowledged });
 }
 
@@ -460,18 +522,23 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
   if (request.method === "OPTIONS") return corsPreflight();
   if (request.method !== "GET") return jsonResponse({ ok: false, error: "GET required." }, 405);
 
-  const authErr = await verifyDeviceAuth(request, env);
-  if (authErr) return authErr;
+  const authRes = await verifyDeviceBearer(request, env);
+  if (!authRes.ok) return authRes.response;
+  const { userId, email, name } = authRes.auth;
 
-  const timezone = await getUserTimezone(env.DB, env);
+  const timezone = await getUserTimezone(env.DB, env, userId);
   const todayDate = formatDateInTimezone(new Date(), timezone);
   const dayOfWeek = getDayOfWeekMon0(todayDate);
 
   const [metaRows, todayAgg, pendingRows, targetRow, latestExp, latestWeight] = await Promise.all([
-    env.DB.prepare("SELECT key, value FROM sync_meta WHERE key IN ('last_hc_sync_at', 'last_xlsx_import_at')").all<{
-      key: string;
-      value: string;
-    }>(),
+    env.DB.prepare(
+      "SELECT key, value FROM sync_meta WHERE user_id = ? AND key IN ('last_hc_sync_at', 'last_xlsx_import_at')",
+    )
+      .bind(userId)
+      .all<{
+        key: string;
+        value: string;
+      }>(),
     env.DB.prepare(
       `SELECT
         COALESCE(SUM(calories), 0) AS calories,
@@ -479,41 +546,48 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
         COALESCE(SUM(carbs_g), 0) AS carbs_g,
         COALESCE(SUM(fat_g), 0) AS fat_g
        FROM nutrition_entries
-       WHERE date = ? AND deleted = 0`,
+       WHERE user_id = ? AND date = ? AND deleted = 0`,
     )
-      .bind(todayDate)
+      .bind(userId, todayDate)
       .first<{ calories: number; protein_g: number; carbs_g: number; fat_g: number }>(),
     env.DB.prepare(
       `SELECT kind, payload_json, hc_record_id
        FROM pending_writes
-       WHERE status = 'pending'
+       WHERE user_id = ?
+         AND status = 'pending'
          AND (
            hc_record_id IS NULL
-           OR (kind = 'nutrition' AND hc_record_id NOT IN (SELECT id FROM nutrition_entries WHERE deleted = 0))
-           OR (kind = 'weight' AND hc_record_id NOT IN (SELECT id FROM weight_entries WHERE deleted = 0))
+           OR (kind = 'nutrition' AND hc_record_id NOT IN (SELECT id FROM nutrition_entries WHERE user_id = ? AND deleted = 0))
+           OR (kind = 'weight' AND hc_record_id NOT IN (SELECT id FROM weight_entries WHERE user_id = ? AND deleted = 0))
          )`,
-    ).all<{
-      kind: string;
-      payload_json: string;
-      hc_record_id: string | null;
-    }>(),
-    env.DB.prepare("SELECT * FROM daily_targets WHERE day_of_week = ?")
-      .bind(dayOfWeek)
+    )
+      .bind(userId, userId, userId)
+      .all<{
+        kind: string;
+        payload_json: string;
+        hc_record_id: string | null;
+      }>(),
+    env.DB.prepare("SELECT * FROM daily_targets WHERE user_id = ? AND day_of_week = ?")
+      .bind(userId, dayOfWeek)
       .first<DailyTargetRow>(),
     env.DB.prepare(
       `SELECT expenditure_kcal, trend_weight_kg
        FROM expenditure_history
-       WHERE expenditure_kcal IS NOT NULL OR trend_weight_kg IS NOT NULL
+       WHERE user_id = ? AND (expenditure_kcal IS NOT NULL OR trend_weight_kg IS NOT NULL)
        ORDER BY date DESC
        LIMIT 1`,
-    ).first<Pick<ExpenditureRow, "expenditure_kcal" | "trend_weight_kg">>(),
+    )
+      .bind(userId)
+      .first<Pick<ExpenditureRow, "expenditure_kcal" | "trend_weight_kg">>(),
     env.DB.prepare(
       `SELECT weight_kg
        FROM weight_entries
-       WHERE deleted = 0
+       WHERE user_id = ? AND deleted = 0
        ORDER BY date DESC, recorded_at DESC
        LIMIT 1`,
-    ).first<Pick<WeightEntryRow, "weight_kg">>(),
+    )
+      .bind(userId)
+      .first<Pick<WeightEntryRow, "weight_kg">>(),
   ]);
 
   const metaMap = new Map<string, string>();
@@ -559,6 +633,10 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
 
   return jsonResponse({
     ok: true,
+    user: {
+      email,
+      name: name ?? "",
+    },
     lastSyncAt: metaMap.get("last_hc_sync_at") ?? null,
     lastImportAt: metaMap.get("last_xlsx_import_at") ?? null,
     timezone,

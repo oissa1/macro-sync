@@ -11,15 +11,55 @@ class SettingsStore(context: Context) {
     private val prefs: SharedPreferences = createPreferences(context.applicationContext)
 
     var serverUrl: String
-        get() = prefs.getString(KEY_SERVER_URL, "") ?: ""
+        get() = prefs.getString(KEY_SERVER_URL, null)
+            ?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_SERVER_URL
         set(value) {
-            prefs.edit().putString(KEY_SERVER_URL, normalizeServerUrl(value)).apply()
+            val normalized = normalizeServerUrl(value)
+            if (normalized.isBlank()) {
+                prefs.edit().remove(KEY_SERVER_URL).apply()
+            } else {
+                prefs.edit().putString(KEY_SERVER_URL, normalized).apply()
+            }
         }
 
     var deviceSyncToken: String
         get() = prefs.getString(KEY_DEVICE_TOKEN, "") ?: ""
         set(value) {
             prefs.edit().putString(KEY_DEVICE_TOKEN, value.trim()).apply()
+        }
+
+    var userEmail: String?
+        get() = prefs.getString(KEY_USER_EMAIL, null)?.takeIf { it.isNotBlank() }
+        set(value) {
+            val trimmed = value?.trim()?.takeIf { it.isNotBlank() }
+            if (trimmed == null) {
+                prefs.edit().remove(KEY_USER_EMAIL).apply()
+            } else {
+                prefs.edit().putString(KEY_USER_EMAIL, trimmed).apply()
+            }
+        }
+
+    var userName: String?
+        get() = prefs.getString(KEY_USER_NAME, null)?.takeIf { it.isNotBlank() }
+        set(value) {
+            val trimmed = value?.trim()?.takeIf { it.isNotBlank() }
+            if (trimmed == null) {
+                prefs.edit().remove(KEY_USER_NAME).apply()
+            } else {
+                prefs.edit().putString(KEY_USER_NAME, trimmed).apply()
+            }
+        }
+
+    var pendingPkceVerifier: String?
+        get() = prefs.getString(KEY_PENDING_PKCE_VERIFIER, null)?.takeIf { it.isNotBlank() }
+        set(value) {
+            val trimmed = value?.trim()?.takeIf { it.isNotBlank() }
+            if (trimmed == null) {
+                prefs.edit().remove(KEY_PENDING_PKCE_VERIFIER).apply()
+            } else {
+                prefs.edit().putString(KEY_PENDING_PKCE_VERIFIER, trimmed).apply()
+            }
         }
 
     var backgroundSyncEnabled: Boolean
@@ -46,14 +86,37 @@ class SettingsStore(context: Context) {
             prefs.edit().putString(KEY_LAST_SYNC_ERROR, value).apply()
         }
 
-    fun isConfigured(): Boolean {
+    fun isSignedIn(): Boolean {
         return validateServerUrl(serverUrl) == null && deviceSyncToken.isNotBlank()
     }
 
-    fun saveConnection(url: String, token: String) {
-        prefs.edit()
-            .putString(KEY_SERVER_URL, normalizeServerUrl(url))
+    fun isConfigured(): Boolean = isSignedIn()
+
+    fun saveAuth(token: String, email: String?, name: String?) {
+        val editor = prefs.edit()
             .putString(KEY_DEVICE_TOKEN, token.trim())
+            .remove(KEY_PENDING_PKCE_VERIFIER)
+        val cleanEmail = email?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanEmail != null) {
+            editor.putString(KEY_USER_EMAIL, cleanEmail)
+        } else {
+            editor.remove(KEY_USER_EMAIL)
+        }
+        val cleanName = name?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanName != null) {
+            editor.putString(KEY_USER_NAME, cleanName)
+        } else {
+            editor.remove(KEY_USER_NAME)
+        }
+        editor.apply()
+    }
+
+    fun clearAuth() {
+        prefs.edit()
+            .remove(KEY_DEVICE_TOKEN)
+            .remove(KEY_USER_EMAIL)
+            .remove(KEY_USER_NAME)
+            .remove(KEY_PENDING_PKCE_VERIFIER)
             .apply()
     }
 
@@ -74,9 +137,14 @@ class SettingsStore(context: Context) {
     }
 
     companion object {
+        const val DEFAULT_SERVER_URL = "https://macros.omarissa.dev"
+
         private const val PREFS_NAME = "macro_sync_secure_prefs"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_DEVICE_TOKEN = "device_sync_token"
+        private const val KEY_USER_EMAIL = "user_email"
+        private const val KEY_USER_NAME = "user_name"
+        private const val KEY_PENDING_PKCE_VERIFIER = "pending_pkce_verifier"
         private const val KEY_BG_SYNC_ENABLED = "background_sync_enabled"
         private const val KEY_LAST_SYNC_AT = "last_sync_at"
         private const val KEY_LAST_SYNC_STATUS = "last_sync_status"

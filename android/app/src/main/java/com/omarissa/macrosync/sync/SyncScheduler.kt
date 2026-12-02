@@ -33,6 +33,22 @@ object SyncScheduler {
         )
     }
 
+    fun schedule(
+        context: Context,
+        replaceExisting: Boolean = false
+    ) {
+        val policy = if (replaceExisting) {
+            ExistingPeriodicWorkPolicy.UPDATE
+        } else {
+            ExistingPeriodicWorkPolicy.KEEP
+        }
+        schedulePeriodicSync(context, policy)
+    }
+
+    fun cancel(context: Context) {
+        cancelPeriodicSync(context)
+    }
+
     fun cancelPeriodicSync(context: Context) {
         WorkManager.getInstance(context.applicationContext)
             .cancelUniqueWork(UNIQUE_PERIODIC_WORK_NAME)

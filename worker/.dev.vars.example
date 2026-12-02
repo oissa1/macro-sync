@@ -1,7 +1,9 @@
 # Local development secrets for `wrangler dev` (copy to `.dev.vars` and fill in real values)
 # NEVER commit `.dev.vars` to version control.
 JWT_SECRET=replace-with-at-least-32-bytes-of-random-hex
-OWNER_PASSPHRASE=replace-with-your-owner-passphrase
-DEVICE_SYNC_TOKEN=replace-with-your-device-sync-bearer-token
+GOOGLE_CLIENT_ID=replace-with-your-google-oauth-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=replace-with-your-google-oauth-client-secret
+# Optional: comma-separated email allowlist (if unset/blank, any verified Google email is allowed)
+# ALLOWED_EMAILS=you@example.com,friend@example.com
 # Optional: override the detected public URL (no trailing slash)
-# MCP_PUBLIC_URL=https://macro-sync-worker.your-subdomain.workers.dev
+# MCP_PUBLIC_URL=https://macros.omarissa.dev

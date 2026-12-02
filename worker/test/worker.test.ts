@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as XLSX from "xlsx";
 import { pkceS256Challenge, randomBase64Url, signHs256Jwt, verifyHs256Jwt } from "../src/crypto";
+import { getWebSession, validateOAuthNext } from "../src/google_auth";
 import { parseMacroFactorWorkbook } from "../src/import_xlsx";
 import worker from "../src/index";
 import { buildRecordedIsoTimestamp } from "../src/time";
@@ -8,18 +9,197 @@ import { createMockExecutionContext, createTestEnv } from "./d1_sqlite_helper";
 
 const BASE_URL = "https://macro-sync.example.workers.dev";
 
+interface TestGoogleProfile {
+  sub: string;
+  email: string;
+  name: string;
+  email_verified?: boolean;
+  picture?: string;
+}
+
+const DEFAULT_USER: TestGoogleProfile = {
+  sub: "google-sub-alice-001",
+  email: "alice@example.com",
+  name: "Alice Example",
+  email_verified: true,
+};
+
+const SECOND_USER: TestGoogleProfile = {
+  sub: "google-sub-bob-002",
+  email: "bob@example.com",
+  name: "Bob Example",
+  email_verified: true,
+};
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 async function invoke(env: Env, path: string, init?: RequestInit): Promise<Response> {
   const req = new Request(`${BASE_URL}${path}`, init);
   return worker.fetch!(req, env, createMockExecutionContext());
 }
 
+function getSetCookies(res: Response): Record<string, string> {
+  const out: Record<string, string> = {};
+  const list =
+    typeof res.headers.getSetCookie === "function"
+      ? res.headers.getSetCookie()
+      : res.headers.get("Set-Cookie")
+        ? [res.headers.get("Set-Cookie")!]
+        : [];
+  for (const raw of list) {
+    const first = raw.split(";")[0] ?? "";
+    const idx = first.indexOf("=");
+    if (idx > 0) {
+      out[first.slice(0, idx).trim()] = decodeURIComponent(first.slice(idx + 1).trim());
+    }
+  }
+  return out;
+}
+
+function mockGoogleOAuthEndpoints(profile: TestGoogleProfile) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === "https://oauth2.googleapis.com/token") {
+      return new Response(
+        JSON.stringify({
+          access_token: `mock-google-access-token-${profile.sub}`,
+          token_type: "Bearer",
+          expires_in: 3600,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url === "https://www.googleapis.com/oauth2/v3/userinfo") {
+      return new Response(
+        JSON.stringify({
+          sub: profile.sub,
+          email: profile.email,
+          name: profile.name,
+          email_verified: profile.email_verified ?? true,
+          picture: profile.picture ?? "https://example.com/avatar.png",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error(`Unexpected external fetch in test: ${url}`);
+  });
+}
+
+async function signInWebUser(
+  env: Env,
+  profile: TestGoogleProfile = DEFAULT_USER,
+  nextPath?: string,
+): Promise<{ sessionToken: string; location: string; callbackResponse: Response }> {
+  const fetchSpy = mockGoogleOAuthEndpoints(profile);
+  try {
+    const loginPath = nextPath
+      ? `/auth/google/login?next=${encodeURIComponent(nextPath)}`
+      : "/auth/google/login";
+    const loginRes = await invoke(env, loginPath, { method: "GET" });
+    expect(loginRes.status).toBe(302);
+    const googleRedirect = new URL(loginRes.headers.get("Location")!);
+    expect(googleRedirect.origin).toBe("https://accounts.google.com");
+    const state = googleRedirect.searchParams.get("state")!;
+    expect(state).toBeTruthy();
+
+    const loginCookies = getSetCookies(loginRes);
+    expect(loginCookies.ms_oauth_state).toBe(state);
+
+    const cbRes = await invoke(
+      env,
+      `/auth/google/callback?code=fake-google-code&state=${encodeURIComponent(state)}`,
+      {
+        method: "GET",
+        headers: { Cookie: `ms_oauth_state=${encodeURIComponent(state)}` },
+      },
+    );
+    const cbCookies = getSetCookies(cbRes);
+    return {
+      sessionToken: cbCookies.ms_session ?? "",
+      location: cbRes.headers.get("Location") ?? "",
+      callbackResponse: cbRes,
+    };
+  } finally {
+    fetchSpy.mockRestore();
+  }
+}
+
+async function signInMobileUser(
+  env: Env,
+  profile: TestGoogleProfile = DEFAULT_USER,
+  deviceName = "Pixel 9 Pro",
+): Promise<{
+  deviceToken: string;
+  user: { id: string; email: string; name: string };
+  mobileCode: string;
+  codeVerifier: string;
+}> {
+  const fetchSpy = mockGoogleOAuthEndpoints(profile);
+  try {
+    const codeVerifier = randomBase64Url(32);
+    const codeChallenge = await pkceS256Challenge(codeVerifier);
+
+    const loginRes = await invoke(
+      env,
+      `/auth/google/login?flow=mobile&code_challenge=${encodeURIComponent(codeChallenge)}&device_name=${encodeURIComponent(deviceName)}`,
+      { method: "GET" },
+    );
+    expect(loginRes.status).toBe(302);
+    const googleRedirect = new URL(loginRes.headers.get("Location")!);
+    const state = googleRedirect.searchParams.get("state")!;
+    expect(state).toBeTruthy();
+
+    const cbRes = await invoke(
+      env,
+      `/auth/google/callback?code=fake-google-code&state=${encodeURIComponent(state)}`,
+      { method: "GET" },
+    );
+    expect(cbRes.status).toBe(302);
+    const appLocation = cbRes.headers.get("Location")!;
+    expect(appLocation.startsWith("macrosync://auth/callback?")).toBe(true);
+    const parsedApp = new URL(appLocation);
+    const mobileCode = parsedApp.searchParams.get("code")!;
+    expect(mobileCode).toBeTruthy();
+    expect(parsedApp.searchParams.get("email")).toBe(profile.email);
+    expect(parsedApp.searchParams.get("name")).toBe(profile.name);
+
+    const exchangeRes = await invoke(env, "/auth/mobile/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: mobileCode, codeVerifier, deviceName }),
+    });
+    expect(exchangeRes.status).toBe(200);
+    const exchangeJson = (await exchangeRes.json()) as {
+      ok: boolean;
+      token: string;
+      user: { id: string; email: string; name: string };
+    };
+    expect(exchangeJson.ok).toBe(true);
+    expect(exchangeJson.token.startsWith("msd_")).toBe(true);
+    expect(exchangeJson.user.email).toBe(profile.email);
+
+    return {
+      deviceToken: exchangeJson.token,
+      user: exchangeJson.user,
+      mobileCode,
+      codeVerifier,
+    };
+  } finally {
+    fetchSpy.mockRestore();
+  }
+}
+
 async function performOAuthFlow(
   env: Env,
   scope = "macros:read macros:write",
+  profile: TestGoogleProfile = DEFAULT_USER,
 ): Promise<{
   clientId: string;
   accessToken: string;
   refreshToken: string;
+  sessionToken: string;
 }> {
   // 1. Dynamic Client Registration
   const regRes = await invoke(env, "/oauth/register", {
@@ -38,7 +218,7 @@ async function performOAuthFlow(
   const clientId = regJson.client_id;
   expect(clientId.startsWith("msc_")).toBe(true);
 
-  // 2. GET /oauth/authorize (PKCE S256)
+  // 2. GET /oauth/authorize without session -> redirects to /auth/google/login?next=...
   const verifier = randomBase64Url(32);
   const challenge = await pkceS256Challenge(verifier);
   const authUrl =
@@ -47,39 +227,59 @@ async function performOAuthFlow(
     `&response_type=code&code_challenge=${encodeURIComponent(challenge)}` +
     `&code_challenge_method=S256&scope=${encodeURIComponent(scope)}&state=xyz123`;
 
-  const getAuthRes = await invoke(env, authUrl, { method: "GET" });
+  const unauthRes = await invoke(env, authUrl, { method: "GET" });
+  expect(unauthRes.status).toBe(302);
+  const loginRedirect = unauthRes.headers.get("Location")!;
+  expect(loginRedirect.startsWith("/auth/google/login?next=")).toBe(true);
+
+  // 3. Complete Google Web Sign-In -> obtain ms_session cookie
+  const { sessionToken, location, callbackResponse } = await signInWebUser(env, profile, authUrl);
+  expect(callbackResponse.status).toBe(302);
+  expect(location).toBe(authUrl);
+  expect(sessionToken).toBeTruthy();
+
+  // 4. GET /oauth/authorize with ms_session cookie -> consent page
+  const getAuthRes = await invoke(env, authUrl, {
+    method: "GET",
+    headers: { Cookie: `ms_session=${encodeURIComponent(sessionToken)}` },
+  });
   expect(getAuthRes.status).toBe(200);
   const html = await getAuthRes.text();
   expect(html).toContain("Authorize Macro-Sync");
+  expect(html).toContain(`Signed in as ${profile.name} (${profile.email})`);
+  expect(html).toContain("Switch Google account");
   expect(html).toContain("Trusted host: gemini.google.com");
+  expect(html).not.toContain('name="passphrase"');
 
   const csrfMatch = /name="csrf_token"\s+value="([^"]+)"/.exec(html);
   expect(csrfMatch).not.toBeNull();
   const csrfToken = csrfMatch![1]!;
 
-  // 3. POST /oauth/authorize with OWNER_PASSPHRASE
+  // 5. POST /oauth/authorize with ms_session cookie + CSRF token
   const form = new URLSearchParams();
   form.set("csrf_token", csrfToken);
   form.set("decision", "approve");
-  form.set("passphrase", env.OWNER_PASSPHRASE);
   for (const s of scope.split(" ")) {
     form.append("scopes", s);
   }
 
   const postAuthRes = await invoke(env, "/oauth/authorize", {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Cookie: `ms_session=${encodeURIComponent(sessionToken)}`,
+    },
     body: form.toString(),
   });
   expect(postAuthRes.status).toBe(302);
-  const location = postAuthRes.headers.get("Location");
-  expect(location).toBeTruthy();
-  const redirectUrl = new URL(location!);
+  const redirectLocation = postAuthRes.headers.get("Location");
+  expect(redirectLocation).toBeTruthy();
+  const redirectUrl = new URL(redirectLocation!);
   expect(redirectUrl.searchParams.get("state")).toBe("xyz123");
   const code = redirectUrl.searchParams.get("code");
   expect(code).toBeTruthy();
 
-  // 4. POST /oauth/token (authorization_code)
+  // 6. POST /oauth/token (authorization_code)
   const tokenBody = new URLSearchParams({
     grant_type: "authorization_code",
     code: code!,
@@ -107,8 +307,254 @@ async function performOAuthFlow(
     clientId,
     accessToken: tokenJson.access_token,
     refreshToken: tokenJson.refresh_token,
+    sessionToken,
   };
 }
+
+describe("Google Sign-In (Web & Mobile PKCE) + Allowlist", () => {
+  it("validates OAuth next URLs strictly to prevent open redirects", () => {
+    expect(validateOAuthNext("/oauth/authorize?client_id=abc")).toBe("/oauth/authorize?client_id=abc");
+    expect(validateOAuthNext("/oauth/authorize?client_id=abc#frag")).toBe("/oauth/authorize?client_id=abc");
+    expect(validateOAuthNext("https://evil.com/oauth/authorize")).toBeNull();
+    expect(validateOAuthNext("//evil.com/oauth/authorize")).toBeNull();
+    expect(validateOAuthNext("/\\evil.com/oauth/authorize")).toBeNull();
+    expect(validateOAuthNext("/other/path")).toBeNull();
+    expect(validateOAuthNext("/oauth/authorize\r\nSet-Cookie: x=1")).toBeNull();
+    expect(validateOAuthNext("/oauth/authorize?a=\x00")).toBeNull();
+    expect(validateOAuthNext("/oauth/authorize?a=\t1")).toBeNull();
+    expect(validateOAuthNext("/oauth/authorize?a=\x7f")).toBeNull();
+  });
+
+  it("completes mobile PKCE S256 login, rejects wrong verifier & replay, and revokes token on logout", async () => {
+    const env = createTestEnv();
+
+    // Missing or malformed code_challenge is rejected
+    const badLogin = await invoke(env, "/auth/google/login?flow=mobile&code_challenge=too-short");
+    expect(badLogin.status).toBe(400);
+
+    // Complete mobile Google OAuth -> macrosync://auth/callback?code=...
+    const codeVerifier = randomBase64Url(32);
+    const codeChallenge = await pkceS256Challenge(codeVerifier);
+    const fetchSpy = mockGoogleOAuthEndpoints(DEFAULT_USER);
+
+    const loginRes = await invoke(
+      env,
+      `/auth/google/login?flow=mobile&code_challenge=${encodeURIComponent(codeChallenge)}&device_name=Pixel`,
+    );
+    expect(loginRes.status).toBe(302);
+    const state = new URL(loginRes.headers.get("Location")!).searchParams.get("state")!;
+
+    const cbRes = await invoke(env, `/auth/google/callback?code=g-code&state=${encodeURIComponent(state)}`);
+    expect(cbRes.status).toBe(302);
+    const deepLink = new URL(cbRes.headers.get("Location")!);
+    expect(deepLink.protocol).toBe("macrosync:");
+    const mobileCode = deepLink.searchParams.get("code")!;
+    fetchSpy.mockRestore();
+
+    // Wrong PKCE verifier must fail
+    const badVerifierRes = await invoke(env, "/auth/mobile/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: mobileCode, codeVerifier: randomBase64Url(32) }),
+    });
+    expect(badVerifierRes.status).toBe(400);
+
+    // Valid PKCE verifier succeeds and mints msd_ device token
+    const goodExchange = await invoke(env, "/auth/mobile/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: mobileCode, codeVerifier, deviceName: "Pixel 9" }),
+    });
+    expect(goodExchange.status).toBe(200);
+    const { token: deviceToken, user } = (await goodExchange.json()) as {
+      ok: boolean;
+      token: string;
+      user: { id: string; email: string; name: string };
+    };
+    expect(deviceToken.startsWith("msd_")).toBe(true);
+    expect(user.id.startsWith("usr_")).toBe(true);
+    expect(user.email).toBe(DEFAULT_USER.email);
+
+    // Replay of the same mobile code must fail (single-use)
+    const replayRes = await invoke(env, "/auth/mobile/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: mobileCode, codeVerifier }),
+    });
+    expect(replayRes.status).toBe(400);
+
+    // Device token works on /api/status and includes user { email, name }
+    const statusRes = await invoke(env, "/api/status", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${deviceToken}` },
+    });
+    expect(statusRes.status).toBe(200);
+    const statusJson = (await statusRes.json()) as {
+      ok: boolean;
+      user: { email: string; name: string };
+    };
+    expect(statusJson.ok).toBe(true);
+    expect(statusJson.user).toEqual({ email: DEFAULT_USER.email, name: DEFAULT_USER.name });
+
+    // POST /auth/mobile/logout revokes the device token
+    const logoutRes = await invoke(env, "/auth/mobile/logout", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${deviceToken}` },
+    });
+    expect(logoutRes.status).toBe(200);
+
+    // Revoked token gets 401 on subsequent API calls
+    const statusAfterLogout = await invoke(env, "/api/status", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${deviceToken}` },
+    });
+    expect(statusAfterLogout.status).toBe(401);
+
+    const syncAfterLogout = await invoke(env, "/api/sync/health-connect", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ nutrition: [], weights: [] }),
+    });
+    expect(syncAfterLogout.status).toBe(401);
+  });
+
+  it("enforces ALLOWED_EMAILS allowlist (case-insensitive) on login, active device tokens, and web sessions", async () => {
+    const env = createTestEnv({ ALLOWED_EMAILS: "  ALICE@example.com , charlie@example.com " });
+
+    // Allowed user (case-insensitive) without next URL gets 200 HTML confirmation page + ms_session cookie
+    const allowed = await signInWebUser(env, DEFAULT_USER);
+    expect(allowed.callbackResponse.status).toBe(200);
+    expect(allowed.callbackResponse.headers.get("Content-Type")).toContain("text/html");
+    expect(allowed.sessionToken).toBeTruthy();
+    const allowedSetCookies = allowed.callbackResponse.headers.getSetCookie();
+    expect(
+      allowedSetCookies.some((c) => c.startsWith("ms_oauth_state=;") && c.includes("Max-Age=0")),
+    ).toBe(true);
+    const allowedBody = await allowed.callbackResponse.text();
+    expect(allowedBody).toContain("Signed In");
+    expect(allowedBody).toContain(DEFAULT_USER.email);
+
+    // Blocked user gets 403 HTML
+    const blocked = await signInWebUser(env, SECOND_USER);
+    expect(blocked.callbackResponse.status).toBe(403);
+    expect(blocked.callbackResponse.headers.get("Content-Type")).toContain("text/html");
+    expect(blocked.sessionToken).toBe("");
+    const body = await blocked.callbackResponse.text();
+    expect(body).toContain("Access Denied");
+
+    // Issue a mobile device token for Alice while she is allowed
+    const aliceMobile = await signInMobileUser(env, DEFAULT_USER);
+    const okStatus = await invoke(env, "/api/status", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${aliceMobile.deviceToken}` },
+    });
+    expect(okStatus.status).toBe(200);
+
+    // Remove Alice from ALLOWED_EMAILS: her existing device token must now get 403
+    const restrictedEnv = { ...env, ALLOWED_EMAILS: "charlie@example.com" };
+    const blockedStatus = await invoke(restrictedEnv, "/api/status", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${aliceMobile.deviceToken}` },
+    });
+    expect(blockedStatus.status).toBe(403);
+
+    // And her existing web session cookie is accepted under env, but rejected (null) under restrictedEnv
+    const sessionReq = new Request(`${BASE_URL}/oauth/authorize`, {
+      method: "GET",
+      headers: { Cookie: `ms_session=${encodeURIComponent(allowed.sessionToken)}` },
+    });
+    expect((await getWebSession(sessionReq, env))?.email).toBe(DEFAULT_USER.email);
+    expect(await getWebSession(sessionReq, restrictedEnv)).toBeNull();
+  });
+
+  it("returns 502 HTML when Google token or userinfo endpoints fail with network/non-JSON/null-JSON errors", async () => {
+    const env = createTestEnv();
+
+    async function startWebLogin(): Promise<string> {
+      const loginRes = await invoke(env, "/auth/google/login", { method: "GET" });
+      expect(loginRes.status).toBe(302);
+      return new URL(loginRes.headers.get("Location")!).searchParams.get("state")!;
+    }
+
+    // 1. Network error on token exchange
+    {
+      const state = await startWebLogin();
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new Error("network down"));
+      const cbRes = await invoke(
+        env,
+        `/auth/google/callback?code=fake&state=${encodeURIComponent(state)}`,
+        { method: "GET", headers: { Cookie: `ms_oauth_state=${encodeURIComponent(state)}` } },
+      );
+      fetchSpy.mockRestore();
+      expect(cbRes.status).toBe(502);
+      expect(cbRes.headers.get("Content-Type")).toContain("text/html");
+      expect(await cbRes.text()).toContain("Sign-In Failed");
+    }
+
+    // 2. Non-JSON response on token exchange
+    {
+      const state = await startWebLogin();
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(new Response("<html>502 Bad Gateway</html>", { status: 200 }));
+      const cbRes = await invoke(
+        env,
+        `/auth/google/callback?code=fake&state=${encodeURIComponent(state)}`,
+        { method: "GET", headers: { Cookie: `ms_oauth_state=${encodeURIComponent(state)}` } },
+      );
+      fetchSpy.mockRestore();
+      expect(cbRes.status).toBe(502);
+      expect(cbRes.headers.get("Content-Type")).toContain("text/html");
+      expect(await cbRes.text()).toContain("Sign-In Failed");
+    }
+
+    // 3. Null JSON payload on userinfo endpoint
+    {
+      const state = await startWebLogin();
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ access_token: "tok-123" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response("null", {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      const cbRes = await invoke(
+        env,
+        `/auth/google/callback?code=fake&state=${encodeURIComponent(state)}`,
+        { method: "GET", headers: { Cookie: `ms_oauth_state=${encodeURIComponent(state)}` } },
+      );
+      fetchSpy.mockRestore();
+      expect(cbRes.status).toBe(502);
+      expect(cbRes.headers.get("Content-Type")).toContain("text/html");
+      expect(await cbRes.text()).toContain("Sign-In Failed");
+    }
+  });
+
+  it("clears ms_session cookie on GET /auth/logout and redirects to /auth/google/login", async () => {
+    const env = createTestEnv();
+    const res = await invoke(
+      env,
+      `/auth/logout?next=${encodeURIComponent("/oauth/authorize?client_id=abc")}`,
+      { method: "GET" },
+    );
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Location")).toBe(
+      `/auth/google/login?next=${encodeURIComponent("/oauth/authorize?client_id=abc")}`,
+    );
+    const setCookies = res.headers.getSetCookie();
+    expect(setCookies.some((c) => c.startsWith("ms_session=;") && c.includes("Max-Age=0"))).toBe(true);
+  });
+});
 
 describe("OAuth 2.1 Discovery, PKCE & Refresh Token Rotation", () => {
   it("serves RFC 9728 and RFC 8414 discovery metadata", async () => {
@@ -179,6 +625,187 @@ describe("OAuth 2.1 Discovery, PKCE & Refresh Token Rotation", () => {
       }).toString(),
     });
     expect(afterReuseRes.status).toBe(400);
+  });
+});
+
+describe("Multi-User Data Isolation", () => {
+  it("isolates sync, targets, expenditure, and MCP tools completely between User A and User B", async () => {
+    const env = createTestEnv();
+
+    // Sign in both User A (Alice) and User B (Bob) on both web (MCP) and mobile (sync)
+    const aliceMcp = await performOAuthFlow(env, "macros:read macros:write", DEFAULT_USER);
+    const bobMcp = await performOAuthFlow(env, "macros:read macros:write", SECOND_USER);
+    const aliceMobile = await signInMobileUser(env, DEFAULT_USER, "Alice Pixel");
+    const bobMobile = await signInMobileUser(env, SECOND_USER, "Bob Pixel");
+
+    // Both users sync a record with the SAME hcRecordId ("hc-shared-1") on 2026-12-02
+    const syncAlice = await invoke(env, "/api/sync/health-connect", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${aliceMobile.deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        nutrition: [
+          {
+            hcRecordId: "hc-shared-1",
+            date: "2026-12-02",
+            startTime: "2026-12-02T16:00:00Z",
+            name: "Alice Salmon Bowl",
+            calories: 700,
+            proteinGrams: 50,
+            carbsGrams: 60,
+            fatGrams: 25,
+          },
+        ],
+        weights: [
+          {
+            hcRecordId: "hc-wt-shared-1",
+            date: "2026-12-02",
+            recordedAt: "2026-12-02T15:00:00Z",
+            weightKg: 62.5,
+          },
+        ],
+      }),
+    });
+    expect(syncAlice.status).toBe(200);
+
+    const syncBob = await invoke(env, "/api/sync/health-connect", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${bobMobile.deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        nutrition: [
+          {
+            hcRecordId: "hc-shared-1",
+            date: "2026-12-02",
+            startTime: "2026-12-02T16:00:00Z",
+            name: "Bob Steak Plate",
+            calories: 1100,
+            proteinGrams: 85,
+            carbsGrams: 40,
+            fatGrams: 60,
+          },
+        ],
+        weights: [
+          {
+            hcRecordId: "hc-wt-shared-1",
+            date: "2026-12-02",
+            recordedAt: "2026-12-02T15:00:00Z",
+            weightKg: 91.0,
+          },
+        ],
+      }),
+    });
+    expect(syncBob.status).toBe(200);
+
+    // Set distinct targets & expenditure for Alice and Bob via MCP
+    const callMcp = async (token: string, toolName: string, args: Record<string, unknown>) => {
+      const res = await invoke(env, "/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: toolName, arguments: args },
+        }),
+      });
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as { result: { structuredContent: Record<string, unknown> } };
+      return json.result.structuredContent;
+    };
+
+    await callMcp(aliceMcp.accessToken, "update_targets_and_expenditure", {
+      targets: { allDays: { calories: 2000, proteinGrams: 140, carbsGrams: 200, fatGrams: 65 } },
+      expenditureKcal: 2150,
+      date: "2026-12-02",
+    });
+    await callMcp(bobMcp.accessToken, "update_targets_and_expenditure", {
+      targets: { allDays: { calories: 3200, proteinGrams: 220, carbsGrams: 380, fatGrams: 90 } },
+      expenditureKcal: 3400,
+      date: "2026-12-02",
+    });
+
+    // Alice queues a pending food item via MCP -> Bob's mobile sync must NOT see it
+    await callMcp(aliceMcp.accessToken, "log_food", {
+      name: "Alice Pending Smoothie",
+      calories: 250,
+      proteinGrams: 25,
+      carbsGrams: 30,
+      fatGrams: 3,
+      date: "2026-12-02",
+    });
+
+    const bobSyncCheck = await invoke(env, "/api/sync/health-connect", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${bobMobile.deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ nutrition: [], weights: [] }),
+    });
+    const bobSyncJson = (await bobSyncCheck.json()) as { pendingWrites: unknown[] };
+    expect(bobSyncJson.pendingWrites).toHaveLength(0);
+
+    // Verify Alice's MCP summary only contains Alice's data (700 synced + 250 pending = 950)
+    const aliceSummary = (await callMcp(aliceMcp.accessToken, "get_today_summary", {
+      date: "2026-12-02",
+    })) as {
+      consumed: { calories: number };
+      target: { calories: number };
+      latestExpenditure: { expenditureKcal: number };
+      latestScaleWeight: { weightKg: number };
+      meals: Array<{ name: string }>;
+    };
+    expect(aliceSummary.consumed.calories).toBe(950);
+    expect(aliceSummary.target.calories).toBe(2000);
+    expect(aliceSummary.latestExpenditure.expenditureKcal).toBe(2150);
+    expect(aliceSummary.latestScaleWeight.weightKg).toBe(62.5);
+    expect(aliceSummary.meals.map((m) => m.name)).toEqual([
+      "Alice Salmon Bowl",
+      "Alice Pending Smoothie",
+    ]);
+
+    // Verify Bob's MCP summary only contains Bob's data (1100 synced, 0 pending)
+    const bobSummary = (await callMcp(bobMcp.accessToken, "get_today_summary", {
+      date: "2026-12-02",
+    })) as {
+      consumed: { calories: number };
+      target: { calories: number };
+      latestExpenditure: { expenditureKcal: number };
+      latestScaleWeight: { weightKg: number };
+      meals: Array<{ name: string }>;
+    };
+    expect(bobSummary.consumed.calories).toBe(1100);
+    expect(bobSummary.target.calories).toBe(3200);
+    expect(bobSummary.latestExpenditure.expenditureKcal).toBe(3400);
+    expect(bobSummary.latestScaleWeight.weightKg).toBe(91);
+    expect(bobSummary.meals.map((m) => m.name)).toEqual(["Bob Steak Plate"]);
+
+    // Verify /api/status isolation for Alice vs Bob
+    const aliceStatus = (await (
+      await invoke(env, "/api/status", {
+        headers: { Authorization: `Bearer ${aliceMobile.deviceToken}` },
+      })
+    ).json()) as { user: { email: string }; latestWeightKg: number; expenditureKcal: number };
+    expect(aliceStatus.user.email).toBe(DEFAULT_USER.email);
+    expect(aliceStatus.latestWeightKg).toBe(62.5);
+    expect(aliceStatus.expenditureKcal).toBe(2150);
+
+    const bobStatus = (await (
+      await invoke(env, "/api/status", {
+        headers: { Authorization: `Bearer ${bobMobile.deviceToken}` },
+      })
+    ).json()) as { user: { email: string }; latestWeightKg: number; expenditureKcal: number };
+    expect(bobStatus.user.email).toBe(SECOND_USER.email);
+    expect(bobStatus.latestWeightKg).toBe(91);
+    expect(bobStatus.expenditureKcal).toBe(3400);
   });
 });
 
@@ -411,6 +1038,7 @@ describe("Health Connect Sync + Ack Roundtrip", () => {
   it("syncs nutrition/weights, returns pending writes, and acknowledges them", async () => {
     const env = createTestEnv();
     const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env);
 
     // Queue a food entry via MCP
     await invoke(env, "/mcp", {
@@ -441,7 +1069,7 @@ describe("Health Connect Sync + Ack Roundtrip", () => {
     const syncRes = await invoke(env, "/api/sync/health-connect", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}`,
+        Authorization: `Bearer ${deviceToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -490,7 +1118,7 @@ describe("Health Connect Sync + Ack Roundtrip", () => {
     const ackRes = await invoke(env, "/api/sync/ack", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}`,
+        Authorization: `Bearer ${deviceToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -512,7 +1140,7 @@ describe("Health Connect Sync + Ack Roundtrip", () => {
     const syncRes2 = await invoke(env, "/api/sync/health-connect", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}`,
+        Authorization: `Bearer ${deviceToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ nutrition: [], weights: [] }),
@@ -523,18 +1151,24 @@ describe("Health Connect Sync + Ack Roundtrip", () => {
     // Check /api/status
     const statusRes = await invoke(env, "/api/status", {
       method: "GET",
-      headers: { Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}` },
+      headers: { Authorization: `Bearer ${deviceToken}` },
     });
     expect(statusRes.status).toBe(200);
-    const statusJson = (await statusRes.json()) as { ok: boolean; pendingWriteCount: number };
+    const statusJson = (await statusRes.json()) as {
+      ok: boolean;
+      pendingWriteCount: number;
+      user: { email: string; name: string };
+    };
     expect(statusJson.ok).toBe(true);
     expect(statusJson.pendingWriteCount).toBe(0);
+    expect(statusJson.user).toEqual({ email: DEFAULT_USER.email, name: DEFAULT_USER.name });
   });
 });
 
 describe("MacroFactor XLSX Importer", () => {
   it("parses synthetic MacroFactor workbook and upserts targets, expenditure, and weights", async () => {
     const env = createTestEnv();
+    const { deviceToken } = await signInMobileUser(env);
 
     const wb = XLSX.utils.book_new();
 
@@ -574,7 +1208,7 @@ describe("MacroFactor XLSX Importer", () => {
     const importRes = await invoke(env, "/api/import/macrofactor-xlsx", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}`,
+        Authorization: `Bearer ${deviceToken}`,
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "X-Filename": "MacroFactor-Export.xlsx",
       },
@@ -608,7 +1242,6 @@ describe("MacroFactor XLSX Importer", () => {
     ]);
     XLSX.utils.book_append_sheet(wb, programSheet, "Macro Program");
 
-    // 2026-12-02 is a Wednesday; dated sheet comes AFTER Macro Program
     const datedSheet = XLSX.utils.json_to_sheet([
       {
         Date: "2026-12-02",
@@ -622,7 +1255,6 @@ describe("MacroFactor XLSX Importer", () => {
 
     const xlsxArray = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
     const parsed = parseMacroFactorWorkbook(new Uint8Array(xlsxArray), "export.xlsx");
-    // Wednesday = 2 (Mon=0)
     expect(parsed.targets.get(2)?.calories).toBe(2600);
     expect(parsed.targets.get(2)?.proteinGrams).toBe(185);
   });
@@ -632,7 +1264,7 @@ describe("Security & Correctness Regression Tests", () => {
   it("fails closed (HTTP 500 / throws) when JWT_SECRET is unset, empty, or too short", async () => {
     const dummyClaims = {
       iss: BASE_URL,
-      sub: "owner",
+      sub: "usr_test",
       aud: `${BASE_URL}/mcp`,
       client_id: "msc_test",
       scope: "macros:read",
@@ -673,11 +1305,12 @@ describe("Security & Correctness Regression Tests", () => {
   it("accepts nutrition records with omitted or null name in /api/sync/health-connect", async () => {
     const env = createTestEnv();
     const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env);
 
     const syncRes = await invoke(env, "/api/sync/health-connect", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}`,
+        Authorization: `Bearer ${deviceToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -733,6 +1366,7 @@ describe("Security & Correctness Regression Tests", () => {
   it("eliminates pending-write disappearance gap on ack and prevents double-counting on subsequent sync", async () => {
     const env = createTestEnv();
     const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env);
 
     const callSummary = async () => {
       const res = await invoke(env, "/mcp", {
@@ -791,7 +1425,7 @@ describe("Security & Correctness Regression Tests", () => {
     const syncRes1 = await invoke(env, "/api/sync/health-connect", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}`,
+        Authorization: `Bearer ${deviceToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ nutrition: [], weights: [] }),
@@ -806,7 +1440,7 @@ describe("Security & Correctness Regression Tests", () => {
     const ackRes = await invoke(env, "/api/sync/ack", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}`,
+        Authorization: `Bearer ${deviceToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -827,7 +1461,7 @@ describe("Security & Correctness Regression Tests", () => {
     const syncRes2 = await invoke(env, "/api/sync/health-connect", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}`,
+        Authorization: `Bearer ${deviceToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -855,15 +1489,12 @@ describe("Security & Correctness Regression Tests", () => {
   });
 
   it("converts local wall-clock time to true UTC in buildRecordedIsoTimestamp and defaults past dates to local noon", () => {
-    // Winter (PST, UTC-8)
     expect(buildRecordedIsoTimestamp("2026-12-02", "07:30", "America/Los_Angeles")).toBe(
       "2026-12-02T15:30:00.000Z",
     );
-    // Summer (PDT, UTC-7)
     expect(buildRecordedIsoTimestamp("2026-07-15", "07:30", "America/Los_Angeles")).toBe(
       "2026-07-15T14:30:00.000Z",
     );
-    // Past date without time -> noon local time in America/Los_Angeles (PST, UTC-8 -> 20:00Z)
     expect(buildRecordedIsoTimestamp("2025-01-15", undefined, "America/Los_Angeles")).toBe(
       "2025-01-15T20:00:00.000Z",
     );
@@ -872,11 +1503,12 @@ describe("Security & Correctness Regression Tests", () => {
   it("returns both structured and flat fields in GET /api/status", async () => {
     const env = createTestEnv();
     const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env);
 
     await invoke(env, "/api/sync/health-connect", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}`,
+        Authorization: `Bearer ${deviceToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -893,11 +1525,12 @@ describe("Security & Correctness Regression Tests", () => {
 
     const statusResNull = await invoke(env, "/api/status", {
       method: "GET",
-      headers: { Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}` },
+      headers: { Authorization: `Bearer ${deviceToken}` },
     });
     expect(statusResNull.status).toBe(200);
     const jsonNull = (await statusResNull.json()) as Record<string, unknown>;
     expect(jsonNull.ok).toBe(true);
+    expect(jsonNull.user).toEqual({ email: DEFAULT_USER.email, name: DEFAULT_USER.name });
     expect(typeof jsonNull.date).toBe("string");
     expect(jsonNull.date).toBe(jsonNull.todayDate);
     expect(jsonNull.consumed).toEqual({
@@ -941,7 +1574,7 @@ describe("Security & Correctness Regression Tests", () => {
 
     const statusRes = await invoke(env, "/api/status", {
       method: "GET",
-      headers: { Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}` },
+      headers: { Authorization: `Bearer ${deviceToken}` },
     });
     expect(statusRes.status).toBe(200);
     const json = (await statusRes.json()) as Record<string, unknown>;
@@ -960,6 +1593,7 @@ describe("Security & Correctness Regression Tests", () => {
   it("prevents retried or late /api/sync/ack from overwriting updated or soft-deleted nutrition_entries", async () => {
     const env = createTestEnv();
     const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env);
 
     const logFood = async (name: string, calories: number) => {
       const res = await invoke(env, "/mcp", {
@@ -989,14 +1623,13 @@ describe("Security & Correctness Regression Tests", () => {
       expect(res.status).toBe(200);
     };
 
-    // Queue two pending food writes
     await logFood("Original Edited Meal", 300);
     await logFood("Original Deleted Meal", 400);
 
     const syncPendingRes = await invoke(env, "/api/sync/health-connect", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}`,
+        Authorization: `Bearer ${deviceToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ nutrition: [], weights: [] }),
@@ -1009,11 +1642,10 @@ describe("Security & Correctness Regression Tests", () => {
     const editedPendingId = pendingWrites.find((p) => p.payload.name === "Original Edited Meal")!.id;
     const deletedPendingId = pendingWrites.find((p) => p.payload.name === "Original Deleted Meal")!.id;
 
-    // 1. Ack the first write normally
     const ack1 = await invoke(env, "/api/sync/ack", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}`,
+        Authorization: `Bearer ${deviceToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -1022,12 +1654,10 @@ describe("Security & Correctness Regression Tests", () => {
     });
     expect(ack1.status).toBe(200);
 
-    // 2. Health Connect sync delivers an authoritative edit for hc-edited-1,
-    //    AND inserts + soft-deletes hc-deleted-2 BEFORE its first ack arrives (late ack case)
     const hcSyncUpdate = await invoke(env, "/api/sync/health-connect", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}`,
+        Authorization: `Bearer ${deviceToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -1060,11 +1690,10 @@ describe("Security & Correctness Regression Tests", () => {
     });
     expect(hcSyncUpdate.status).toBe(200);
 
-    // 3. Retry ack for editedPendingId (already applied) AND send late ack for deletedPendingId (still pending)
     const lateAndRetryAck = await invoke(env, "/api/sync/ack", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.DEVICE_SYNC_TOKEN}`,
+        Authorization: `Bearer ${deviceToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -1076,7 +1705,6 @@ describe("Security & Correctness Regression Tests", () => {
     });
     expect(lateAndRetryAck.status).toBe(200);
 
-    // Verify hc-edited-1 kept the authoritative Health Connect values
     const editedRow = await env.DB.prepare(
       "SELECT name, calories, protein_g, deleted FROM nutrition_entries WHERE id = ?",
     )
@@ -1089,7 +1717,6 @@ describe("Security & Correctness Regression Tests", () => {
       deleted: 0,
     });
 
-    // Verify hc-deleted-2 remained soft-deleted (not resurrected by late ack)
     const deletedRow = await env.DB.prepare(
       "SELECT deleted FROM nutrition_entries WHERE id = ?",
     )
@@ -1097,7 +1724,6 @@ describe("Security & Correctness Regression Tests", () => {
       .first<{ deleted: number }>();
     expect(deletedRow).toEqual({ deleted: 1 });
 
-    // Verify deletedPendingId was still marked 'applied' in pending_writes
     const pendingStatus = await env.DB.prepare("SELECT status FROM pending_writes WHERE id = ?")
       .bind(deletedPendingId)
       .first<{ status: string }>();

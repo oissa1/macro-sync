@@ -1,5 +1,6 @@
 package com.omarissa.macrosync.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -114,6 +115,63 @@ class ApiClient(
 
         executeAndReadBody(request) { responseBody ->
             FlexibleParsers.parseImportResult(responseBody, filename)
+        }
+    }
+
+    suspend fun exchangeMobileAuthCode(
+        serverUrl: String,
+        code: String,
+        codeVerifier: String,
+        deviceName: String
+    ): MobileAuthExchangeResult = withContext(Dispatchers.IO) {
+        val endpoint = "${SettingsStore.normalizeServerUrl(serverUrl)}/auth/mobile/exchange"
+        val bodyJson = AppJson.encodeToString(
+            MobileAuthExchangeRequest(
+                code = code,
+                codeVerifier = codeVerifier,
+                deviceName = deviceName
+            )
+        )
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Accept", "application/json")
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            val responseBody = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val parsedError = runCatching {
+                    AppJson.decodeFromString<MobileAuthExchangeResult>(responseBody).error
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                val snippet = responseBody.take(300).ifBlank { response.message }
+                return@use MobileAuthExchangeResult(
+                    ok = false,
+                    error = parsedError ?: "HTTP ${response.code}: $snippet"
+                )
+            }
+            AppJson.decodeFromString<MobileAuthExchangeResult>(responseBody)
+        }
+    }
+
+    suspend fun logout(
+        serverUrl: String,
+        token: String
+    ) = withContext(Dispatchers.IO) {
+        val endpoint = "${SettingsStore.normalizeServerUrl(serverUrl)}/auth/mobile/logout"
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        try {
+            httpClient.newCall(request).execute().use { /* best-effort logout */ }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Ignore network/server errors so local sign-out always succeeds.
         }
     }
 

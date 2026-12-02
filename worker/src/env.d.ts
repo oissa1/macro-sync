@@ -3,7 +3,8 @@
 // Do NOT duplicate bindings or vars declared in `wrangler.jsonc` here.
 interface Env {
   JWT_SECRET: string;
-  OWNER_PASSPHRASE: string;
-  DEVICE_SYNC_TOKEN: string;
+  GOOGLE_CLIENT_ID: string;
+  GOOGLE_CLIENT_SECRET: string;
+  ALLOWED_EMAILS?: string;
   MCP_PUBLIC_URL?: string;
 }

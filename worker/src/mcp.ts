@@ -363,7 +363,7 @@ async function handleMcpMessage(
     }
 
     try {
-      const data = await dispatchTool(name, rawArgs as Record<string, unknown>, env);
+      const data = await dispatchTool(name, rawArgs as Record<string, unknown>, env, authCtx.userId);
       return done({
         content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
         structuredContent: data,

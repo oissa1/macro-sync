@@ -71,6 +71,9 @@ dependencies {
     // Encrypted settings storage
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
 
+    // Chrome Custom Tabs for Google OAuth sign-in
+    implementation("androidx.browser:browser:1.8.0")
+
     // Networking & Serialization
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
