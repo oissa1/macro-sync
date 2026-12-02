@@ -1,0 +1,143 @@
+package com.omarissa.macrosync.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+class HttpException(
+    val statusCode: Int,
+    message: String
+) : IOException(message)
+
+class ApiClient(
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(45, TimeUnit.SECONDS)
+        .build()
+) {
+
+    suspend fun syncHealthConnect(
+        serverUrl: String,
+        token: String,
+        payload: HealthConnectSyncRequest
+    ): HealthConnectSyncResponse = withContext(Dispatchers.IO) {
+        val endpoint = "${SettingsStore.normalizeServerUrl(serverUrl)}/api/sync/health-connect"
+        val bodyJson = AppJson.encodeToString(payload)
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        executeAndReadBody(request) { responseBody ->
+            AppJson.decodeFromString<HealthConnectSyncResponse>(responseBody)
+        }
+    }
+
+    suspend fun ackPendingWrites(
+        serverUrl: String,
+        token: String,
+        results: List<SyncAckItemDto>
+    ): SyncAckResponse = withContext(Dispatchers.IO) {
+        val endpoint = "${SettingsStore.normalizeServerUrl(serverUrl)}/api/sync/ack"
+        val bodyJson = AppJson.encodeToString(SyncAckRequest(results = results))
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        executeAndReadBody(request) { responseBody ->
+            if (responseBody.isBlank()) {
+                SyncAckResponse(ok = true, acknowledged = results.size)
+            } else {
+                AppJson.decodeFromString<SyncAckResponse>(responseBody)
+            }
+        }
+    }
+
+    suspend fun fetchStatus(
+        serverUrl: String,
+        token: String
+    ): StatusSummary = withContext(Dispatchers.IO) {
+        val endpoint = "${SettingsStore.normalizeServerUrl(serverUrl)}/api/status"
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+
+        executeAndReadBody(request) { responseBody ->
+            FlexibleParsers.parseStatusSummary(responseBody)
+        }
+    }
+
+    suspend fun uploadMacroFactorExport(
+        serverUrl: String,
+        token: String,
+        filename: String,
+        bytes: ByteArray,
+        mimeType: String?
+    ): MacroFactorImportResult = withContext(Dispatchers.IO) {
+        val endpoint = "${SettingsStore.normalizeServerUrl(serverUrl)}/api/import/macrofactor-xlsx"
+        val safeFilename = sanitizeHeaderFilename(filename)
+        val mediaType = mimeType?.takeIf { it.isNotBlank() }?.toMediaTypeOrNull()
+            ?: DEFAULT_BINARY_MIME.toMediaType()
+        val multipartBody = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart(
+                name = "file",
+                filename = safeFilename,
+                body = bytes.toRequestBody(mediaType)
+            )
+            .build()
+
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer $token")
+            .header("X-Filename", safeFilename)
+            .header("Accept", "application/json")
+            .post(multipartBody)
+            .build()
+
+        executeAndReadBody(request) { responseBody ->
+            FlexibleParsers.parseImportResult(responseBody, filename)
+        }
+    }
+
+    private fun <T> executeAndReadBody(request: Request, parse: (String) -> T): T {
+        httpClient.newCall(request).execute().use { response ->
+            val responseBody = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val snippet = responseBody.take(300).ifBlank { response.message }
+                throw HttpException(response.code, "HTTP ${response.code}: $snippet")
+            }
+            return parse(responseBody)
+        }
+    }
+
+    companion object {
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val DEFAULT_BINARY_MIME =
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        private val NON_PRINTABLE_ASCII_REGEX = Regex("[^\\x20-\\x7E]")
+
+        internal fun sanitizeHeaderFilename(filename: String): String {
+            return filename.replace(NON_PRINTABLE_ASCII_REGEX, "_")
+                .trim()
+                .ifBlank { "macrofactor-export.xlsx" }
+        }
+    }
+}

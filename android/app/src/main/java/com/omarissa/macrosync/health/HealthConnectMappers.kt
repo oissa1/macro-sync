@@ -1,0 +1,158 @@
+package com.omarissa.macrosync.health
+
+import androidx.health.connect.client.records.MealType
+import androidx.health.connect.client.records.NutritionRecord
+import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.units.Energy
+import androidx.health.connect.client.units.Mass
+import com.omarissa.macrosync.data.NutritionItemDto
+import com.omarissa.macrosync.data.PendingNutritionPayload
+import com.omarissa.macrosync.data.PendingWeightPayload
+import com.omarissa.macrosync.data.WeightItemDto
+import java.time.Instant
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+object HealthConnectMappers {
+
+    private val DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
+
+    fun mealTypeToString(mealType: Int): String = when (mealType) {
+        MealType.MEAL_TYPE_BREAKFAST -> "breakfast"
+        MealType.MEAL_TYPE_LUNCH -> "lunch"
+        MealType.MEAL_TYPE_DINNER -> "dinner"
+        MealType.MEAL_TYPE_SNACK -> "snack"
+        else -> "unknown"
+    }
+
+    fun stringToMealType(mealType: String?): Int = when (mealType?.trim()?.lowercase()) {
+        "breakfast" -> MealType.MEAL_TYPE_BREAKFAST
+        "lunch" -> MealType.MEAL_TYPE_LUNCH
+        "dinner" -> MealType.MEAL_TYPE_DINNER
+        "snack" -> MealType.MEAL_TYPE_SNACK
+        else -> MealType.MEAL_TYPE_UNKNOWN
+    }
+
+    fun formatLocalDate(instant: Instant, zoneId: ZoneId = ZoneId.systemDefault()): String {
+        return instant.atZone(zoneId).toLocalDate().format(DATE_FORMATTER)
+    }
+
+    fun nutritionRecordToDto(
+        record: NutritionRecord,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): NutritionItemDto {
+        return NutritionItemDto(
+            hcRecordId = record.metadata.id,
+            date = formatLocalDate(record.startTime, zoneId),
+            startTime = record.startTime.toString(),
+            endTime = record.endTime.toString(),
+            name = record.name?.trim()?.takeIf { it.isNotEmpty() } ?: "Food Entry",
+            mealType = mealTypeToString(record.mealType),
+            calories = record.energy?.inKilocalories ?: 0.0,
+            proteinGrams = record.protein?.inGrams ?: 0.0,
+            carbsGrams = record.totalCarbohydrate?.inGrams ?: 0.0,
+            fatGrams = record.totalFat?.inGrams ?: 0.0,
+            fiberGrams = record.dietaryFiber?.inGrams ?: 0.0,
+            sourceApp = record.metadata.dataOrigin.packageName
+        )
+    }
+
+    fun weightRecordToDto(
+        record: WeightRecord,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): WeightItemDto {
+        return WeightItemDto(
+            hcRecordId = record.metadata.id,
+            date = formatLocalDate(record.time, zoneId),
+            recordedAt = record.time.toString(),
+            weightKg = record.weight.inKilograms,
+            sourceApp = record.metadata.dataOrigin.packageName
+        )
+    }
+
+    fun pendingNutritionToRecord(
+        payload: PendingNutritionPayload,
+        clientRecordId: String? = null,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        now: Instant = Instant.now()
+    ): NutritionRecord {
+        val startInstant = parseInstantOrDate(payload.startTime, payload.date, zoneId, now)
+        val rawEndInstant = payload.endTime?.let { parseIsoInstant(it) }
+        val endInstant = if (rawEndInstant != null && rawEndInstant.isAfter(startInstant)) {
+            rawEndInstant
+        } else {
+            startInstant.plusSeconds(60)
+        }
+
+        val startOffset = zoneId.rules.getOffset(startInstant)
+        val endOffset = zoneId.rules.getOffset(endInstant)
+
+        return NutritionRecord(
+            startTime = startInstant,
+            startZoneOffset = startOffset,
+            endTime = endInstant,
+            endZoneOffset = endOffset,
+            metadata = manualEntryMetadata(clientRecordId),
+            name = payload.name,
+            mealType = stringToMealType(payload.mealType),
+            energy = payload.calories.takeIf { it > 0.0 }?.let { Energy.kilocalories(it) },
+            protein = payload.proteinGrams.takeIf { it > 0.0 }?.let { Mass.grams(it) },
+            totalCarbohydrate = payload.carbsGrams.takeIf { it > 0.0 }?.let { Mass.grams(it) },
+            totalFat = payload.fatGrams.takeIf { it > 0.0 }?.let { Mass.grams(it) },
+            dietaryFiber = payload.fiberGrams.takeIf { it > 0.0 }?.let { Mass.grams(it) }
+        )
+    }
+
+    fun pendingWeightToRecord(
+        payload: PendingWeightPayload,
+        clientRecordId: String? = null,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        now: Instant = Instant.now()
+    ): WeightRecord {
+        val recordedInstant = parseInstantOrDate(payload.recordedAt, payload.date, zoneId, now)
+        val offset = zoneId.rules.getOffset(recordedInstant)
+        return WeightRecord(
+            time = recordedInstant,
+            zoneOffset = offset,
+            weight = Mass.kilograms(payload.weightKg),
+            metadata = manualEntryMetadata(clientRecordId)
+        )
+    }
+
+    private fun manualEntryMetadata(clientRecordId: String?): Metadata {
+        return if (clientRecordId != null) {
+            Metadata.manualEntry(clientRecordId = clientRecordId)
+        } else {
+            Metadata.manualEntry()
+        }
+    }
+
+    internal fun parseInstantOrDate(
+        isoTimestamp: String?,
+        dateStr: String?,
+        zoneId: ZoneId,
+        fallback: Instant
+    ): Instant {
+        if (!isoTimestamp.isNullOrBlank()) {
+            parseIsoInstant(isoTimestamp)?.let { return it }
+        }
+        if (!dateStr.isNullOrBlank()) {
+            runCatching {
+                val localDate = LocalDate.parse(dateStr.trim(), DATE_FORMATTER)
+                return localDate.atTime(12, 0).atZone(zoneId).toInstant()
+            }
+        }
+        return fallback
+    }
+
+    private fun parseIsoInstant(raw: String): Instant? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        return runCatching { OffsetDateTime.parse(trimmed).toInstant() }
+            .recoverCatching { Instant.parse(trimmed) }
+            .getOrNull()
+    }
+}

@@ -1,0 +1,82 @@
+import { jsonResponse } from "./http";
+import { handleMacroFactorImport } from "./import_xlsx";
+import { logError } from "./log";
+import { handleMcpEndpoint } from "./mcp";
+import {
+  handleAuthorizationServerMetadata,
+  handleAuthorize,
+  handleProtectedResourceMetadata,
+  handleRegisterClient,
+  handleRevokeToken,
+  handleTokenEndpoint,
+} from "./oauth";
+import { handleApiStatus, handleHealthConnectSync, handleSyncAck } from "./sync";
+
+const handler: ExportedHandler<Env> = {
+  async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    try {
+      // Health check
+      if (path === "/health" && request.method === "GET") {
+        return jsonResponse({ ok: true, service: "macro-sync-worker" });
+      }
+
+      // OAuth 2.1 Discovery (RFC 9728 & RFC 8414)
+      if (
+        path === "/.well-known/oauth-protected-resource" ||
+        path === "/.well-known/oauth-protected-resource/mcp"
+      ) {
+        return handleProtectedResourceMetadata(request, env);
+      }
+      if (path === "/.well-known/oauth-authorization-server") {
+        return handleAuthorizationServerMetadata(request, env);
+      }
+
+      // OAuth 2.1 Endpoints
+      if (path === "/oauth/register") {
+        return await handleRegisterClient(request, env);
+      }
+      if (path === "/oauth/authorize") {
+        return await handleAuthorize(request, env);
+      }
+      if (path === "/oauth/token") {
+        return await handleTokenEndpoint(request, env);
+      }
+      if (path === "/oauth/revoke") {
+        return await handleRevokeToken(request, env);
+      }
+
+      // Stateless Streamable HTTP MCP Endpoint
+      if (path === "/mcp") {
+        return await handleMcpEndpoint(request, env);
+      }
+
+      // Android Companion App Sync & Import API
+      if (path === "/api/sync/health-connect") {
+        return await handleHealthConnectSync(request, env);
+      }
+      if (path === "/api/sync/ack") {
+        return await handleSyncAck(request, env);
+      }
+      if (path === "/api/import/macrofactor-xlsx") {
+        return await handleMacroFactorImport(request, env);
+      }
+      if (path === "/api/status") {
+        return await handleApiStatus(request, env);
+      }
+
+      return jsonResponse({ ok: false, error: "Not found." }, 404);
+    } catch (err) {
+      logError("unhandled_worker_error", {
+        method: request.method,
+        path,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return jsonResponse({ ok: false, error: "Internal server error." }, 500);
+    }
+  },
+};
+
+export default handler;

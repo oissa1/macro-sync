@@ -1,0 +1,320 @@
+package com.omarissa.macrosync
+
+import com.omarissa.macrosync.data.ApiClient
+import com.omarissa.macrosync.data.AppJson
+import com.omarissa.macrosync.data.FlexibleParsers
+import com.omarissa.macrosync.data.HealthConnectSyncRequest
+import com.omarissa.macrosync.data.HealthConnectSyncResponse
+import com.omarissa.macrosync.data.NutritionItemDto
+import com.omarissa.macrosync.data.SettingsStore
+import com.omarissa.macrosync.data.SyncAckItemDto
+import com.omarissa.macrosync.data.SyncAckRequest
+import com.omarissa.macrosync.data.WeightItemDto
+import kotlinx.serialization.encodeToString
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SyncModelsTest {
+
+    @Test
+    fun syncRequest_serializesExpectedContract() {
+        val request = HealthConnectSyncRequest(
+            syncedAt = "2026-12-02T08:30:00Z",
+            timezone = "America/Los_Angeles",
+            nutrition = listOf(
+                NutritionItemDto(
+                    hcRecordId = "hc-n-1",
+                    date = "2026-12-02",
+                    startTime = "2026-12-02T19:00:00Z",
+                    endTime = "2026-12-02T19:15:00Z",
+                    name = "Chicken Breast",
+                    mealType = "lunch",
+                    calories = 330.0,
+                    proteinGrams = 62.0,
+                    carbsGrams = 0.0,
+                    fatGrams = 7.2,
+                    fiberGrams = 0.0,
+                    sourceApp = "com.sbs.diet"
+                )
+            ),
+            weights = listOf(
+                WeightItemDto(
+                    hcRecordId = "hc-w-1",
+                    date = "2026-12-02",
+                    recordedAt = "2026-12-02T14:00:00Z",
+                    weightKg = 81.4,
+                    sourceApp = "com.renpho.health"
+                )
+            )
+        )
+
+        val json = AppJson.encodeToString(request)
+        assertTrue(json.contains("\"syncedAt\":\"2026-12-02T08:30:00Z\""))
+        assertTrue(json.contains("\"timezone\":\"America/Los_Angeles\""))
+        assertTrue(json.contains("\"mealType\":\"lunch\""))
+        assertTrue(json.contains("\"proteinGrams\":62.0"))
+        assertTrue(json.contains("\"weightKg\":81.4"))
+        assertTrue(json.contains("\"deletedNutritionIds\":[]"))
+        assertTrue(json.contains("\"deletedWeightIds\":[]"))
+    }
+
+    @Test
+    fun syncResponse_parsesPendingWritesBothObjectAndJsonString() {
+        val raw = """
+            {
+              "ok": true,
+              "upsertedNutrition": 4,
+              "upsertedWeights": 1,
+              "pendingWrites": [
+                {
+                  "id": "pw-1",
+                  "kind": "nutrition",
+                  "payload": {
+                    "name": "Protein Shake",
+                    "mealType": "snack",
+                    "calories": 160,
+                    "proteinGrams": 30,
+                    "carbsGrams": 4,
+                    "fatGrams": 2.5,
+                    "fiberGrams": 1,
+                    "startTime": "2026-12-02T16:00:00Z",
+                    "endTime": "2026-12-02T16:05:00Z"
+                  },
+                  "createdAt": "2026-12-02T16:00:00Z"
+                },
+                {
+                  "id": "pw-2",
+                  "kind": "weight",
+                  "payload": "{\"weight_kg\": 80.9, \"recorded_at\": \"2026-12-02T14:15:00Z\"}",
+                  "createdAt": "2026-12-02T14:16:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val response = AppJson.decodeFromString<HealthConnectSyncResponse>(raw)
+        assertTrue(response.ok)
+        assertEquals(4, response.upsertedNutrition)
+        assertEquals(1, response.upsertedWeights)
+        assertEquals(2, response.pendingWrites.size)
+
+        val nutrition = FlexibleParsers.parsePendingNutrition(response.pendingWrites[0].payload)
+        assertEquals("Protein Shake", nutrition.name)
+        assertEquals("snack", nutrition.mealType)
+        assertEquals(160.0, nutrition.calories, 0.001)
+        assertEquals(30.0, nutrition.proteinGrams, 0.001)
+
+        val weight = FlexibleParsers.parsePendingWeight(response.pendingWrites[1].payload)
+        assertEquals(80.9, weight.weightKg, 0.001)
+        assertEquals("2026-12-02T14:15:00Z", weight.recordedAt)
+    }
+
+    @Test
+    fun statusSummary_parsesNestedTodayPayload() {
+        val raw = """
+            {
+              "ok": true,
+              "today": {
+                "date": "2026-12-02",
+                "consumed": { "calories": 1450, "proteinGrams": 135, "carbsGrams": 120, "fatGrams": 42 },
+                "target": { "calories": 2200, "proteinGrams": 180, "carbsGrams": 210, "fatGrams": 70 }
+              },
+              "latestExpenditure": { "date": "2026-12-01", "expenditureKcal": 2680 },
+              "latestWeight": { "weightKg": 81.2 },
+              "pendingWrites": 2,
+              "lastSyncAt": "2026-12-02T08:30:00Z"
+            }
+        """.trimIndent()
+
+        val status = FlexibleParsers.parseStatusSummary(raw)
+        assertTrue(status.ok)
+        assertEquals("2026-12-02", status.date)
+        assertNotNull(status.consumed)
+        assertEquals(1450.0, status.consumed!!.calories, 0.001)
+        assertEquals(180.0, status.target!!.proteinGrams, 0.001)
+        assertEquals(2680.0, status.expenditureKcal!!, 0.001)
+        assertEquals(81.2, status.latestWeightKg!!, 0.001)
+        assertEquals(2, status.pendingWritesCount)
+        assertEquals("2026-12-02T08:30:00Z", status.lastSyncAt)
+    }
+
+    @Test
+    fun statusSummary_parsesFlatWorkerPayload() {
+        val raw = """
+            {
+              "ok": true,
+              "lastSyncAt": "2026-12-02T08:30:00Z",
+              "lastImportAt": "2026-12-01T20:00:00Z",
+              "timezone": "America/Los_Angeles",
+              "todayDate": "2026-12-02",
+              "todayCalories": 1620.5,
+              "todayProteinGrams": 148.0,
+              "todayCarbsGrams": 132.5,
+              "todayFatGrams": 51.0,
+              "todayTargetCalories": 2250.0,
+              "pendingWriteCount": 3,
+              "latestExpenditureKcal": 2710.0,
+              "latestTrendWeightKg": 80.8
+            }
+        """.trimIndent()
+
+        val status = FlexibleParsers.parseStatusSummary(raw)
+        assertTrue(status.ok)
+        assertEquals("2026-12-02", status.date)
+        assertNotNull(status.consumed)
+        assertEquals(1620.5, status.consumed!!.calories, 0.001)
+        assertEquals(148.0, status.consumed!!.proteinGrams, 0.001)
+        assertEquals(132.5, status.consumed!!.carbsGrams, 0.001)
+        assertEquals(51.0, status.consumed!!.fatGrams, 0.001)
+        assertNotNull(status.target)
+        assertEquals(2250.0, status.target!!.calories, 0.001)
+        assertEquals(2710.0, status.expenditureKcal!!, 0.001)
+        assertEquals(80.8, status.latestWeightKg!!, 0.001)
+        assertEquals(3, status.pendingWritesCount)
+        assertEquals("2026-12-02T08:30:00Z", status.lastSyncAt)
+    }
+
+    @Test
+    fun statusSummary_prefersNestedTargetsOverPartialFlatFallback() {
+        val raw = """
+            {
+              "ok": true,
+              "lastSyncAt": "2026-12-02T08:30:00Z",
+              "lastImportAt": "2026-12-01T20:00:00Z",
+              "timezone": "America/Los_Angeles",
+              "date": "2026-12-02",
+              "consumed": {
+                "calories": 1620.5,
+                "proteinGrams": 148.0,
+                "carbsGrams": 132.5,
+                "fatGrams": 51.0
+              },
+              "target": {
+                "calories": 2250.0,
+                "proteinGrams": 185.0,
+                "carbsGrams": 215.0,
+                "fatGrams": 72.5
+              },
+              "latestWeightKg": 81.15,
+              "pendingWritesCount": 2,
+              "expenditureKcal": 2710.0,
+              "todayDate": "2026-12-02",
+              "todayCalories": 1620.5,
+              "todayProteinGrams": 148.0,
+              "todayCarbsGrams": 132.5,
+              "todayFatGrams": 51.0,
+              "todayTargetCalories": 2250.0,
+              "pendingWriteCount": 2,
+              "latestExpenditureKcal": 2710.0,
+              "latestTrendWeightKg": 80.8
+            }
+        """.trimIndent()
+
+        val status = FlexibleParsers.parseStatusSummary(raw)
+        assertTrue(status.ok)
+        assertEquals("2026-12-02", status.date)
+        assertNotNull(status.consumed)
+        assertEquals(1620.5, status.consumed!!.calories, 0.001)
+        assertEquals(148.0, status.consumed!!.proteinGrams, 0.001)
+        assertEquals(132.5, status.consumed!!.carbsGrams, 0.001)
+        assertEquals(51.0, status.consumed!!.fatGrams, 0.001)
+        assertNotNull(status.target)
+        assertEquals(2250.0, status.target!!.calories, 0.001)
+        assertEquals(185.0, status.target!!.proteinGrams, 0.001)
+        assertEquals(215.0, status.target!!.carbsGrams, 0.001)
+        assertEquals(72.5, status.target!!.fatGrams, 0.001)
+        assertEquals(2710.0, status.expenditureKcal!!, 0.001)
+        assertEquals(80.8, status.latestWeightKg!!, 0.001)
+        assertEquals(2, status.pendingWritesCount)
+        assertEquals("2026-12-02T08:30:00Z", status.lastSyncAt)
+    }
+
+    @Test
+    fun importResult_parsesCounts() {
+        val raw = """
+            {
+              "ok": true,
+              "imported": {
+                "targets": 90,
+                "expenditure": 90,
+                "weights": 65
+              }
+            }
+        """.trimIndent()
+
+        val result = FlexibleParsers.parseImportResult(raw, "MacroFactor-Export.xlsx")
+        assertTrue(result.ok)
+        assertEquals("MacroFactor-Export.xlsx", result.filename)
+        assertEquals(90, result.targetsCount)
+        assertEquals(90, result.expenditureCount)
+        assertEquals(65, result.weightsCount)
+    }
+
+    @Test
+    fun importResult_parsesWorkerResponseFormat() {
+        val raw = """
+            {
+              "ok": true,
+              "targetsUpdated": 42,
+              "expenditureRows": 90,
+              "weightRows": 65,
+              "latestExpenditureKcal": 2690.5,
+              "latestTrendWeightKg": 81.1,
+              "sheetsFound": ["Calories & Macros", "Expenditure", "Scale Weight"]
+            }
+        """.trimIndent()
+
+        val result = FlexibleParsers.parseImportResult(raw, "MacroFactor-2026.xlsx")
+        assertTrue(result.ok)
+        assertEquals("MacroFactor-2026.xlsx", result.filename)
+        assertEquals(42, result.targetsCount)
+        assertEquals(90, result.expenditureCount)
+        assertEquals(65, result.weightsCount)
+    }
+
+    @Test
+    fun ackRequest_omitsNullError() {
+        val ack = SyncAckRequest(
+            results = listOf(
+                SyncAckItemDto(id = "pw-1", status = "applied", hcRecordId = "hc-99")
+            )
+        )
+        val json = AppJson.encodeToString(ack)
+        assertTrue(json.contains("\"status\":\"applied\""))
+        assertTrue(json.contains("\"hcRecordId\":\"hc-99\""))
+        assertFalse(json.contains("\"error\""))
+    }
+
+    @Test
+    fun normalizeServerUrl_trimsWhitespaceAndTrailingSlash() {
+        assertEquals(
+            "https://macro-sync.omar.workers.dev",
+            SettingsStore.normalizeServerUrl("  https://macro-sync.omar.workers.dev///  ")
+        )
+    }
+
+    @Test
+    fun validateServerUrl_enforcesHttpsExceptLocalDev() {
+        assertNull(SettingsStore.validateServerUrl("https://macro-sync.omar.workers.dev"))
+        assertNull(SettingsStore.validateServerUrl("http://localhost:8787"))
+        assertNull(SettingsStore.validateServerUrl("http://10.0.2.2:8787/"))
+
+        assertNotNull(SettingsStore.validateServerUrl(""))
+        assertNotNull(SettingsStore.validateServerUrl("   "))
+        assertNotNull(SettingsStore.validateServerUrl("http://macro-sync.omar.workers.dev"))
+        assertNotNull(SettingsStore.validateServerUrl("ftp://macro-sync.omar.workers.dev"))
+        assertNotNull(SettingsStore.validateServerUrl("not a url"))
+    }
+
+    @Test
+    fun sanitizeHeaderFilename_replacesNonPrintableAscii() {
+        assertEquals(
+            "MacroFactor_2026_.xlsx",
+            ApiClient.sanitizeHeaderFilename("MacroFactor\n2026\u00E9.xlsx")
+        )
+    }
+}
