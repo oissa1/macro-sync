@@ -8,6 +8,7 @@ import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import java.time.Instant
+import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
 enum class HealthConnectAvailability {
@@ -49,16 +50,22 @@ class HealthConnectHelper(private val context: Context) {
         return PermissionSummary(granted = relevantGranted, missing = missing)
     }
 
-    suspend fun readRecentNutrition(days: Long = 7L, now: Instant = Instant.now()): List<NutritionRecord> {
+    suspend fun readRecentNutrition(
+        days: Long = 7L,
+        now: Instant = Instant.now(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): List<NutritionRecord> {
         val client = getClient()
-        val start = now.minus(days, ChronoUnit.DAYS)
+        val startDate = now.atZone(zoneId).toLocalDate().minusDays((days - 1L).coerceAtLeast(0L))
+        val start = startDate.atStartOfDay(zoneId).toInstant()
+        val end = now.plus(1L, ChronoUnit.HOURS)
         val results = mutableListOf<NutritionRecord>()
         var pageToken: String? = null
         do {
             val response = client.readRecords(
                 ReadRecordsRequest(
                     recordType = NutritionRecord::class,
-                    timeRangeFilter = TimeRangeFilter.between(start, now),
+                    timeRangeFilter = TimeRangeFilter.between(start, end),
                     pageToken = pageToken
                 )
             )
@@ -68,16 +75,22 @@ class HealthConnectHelper(private val context: Context) {
         return results
     }
 
-    suspend fun readRecentWeights(days: Long = 7L, now: Instant = Instant.now()): List<WeightRecord> {
+    suspend fun readRecentWeights(
+        days: Long = 7L,
+        now: Instant = Instant.now(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): List<WeightRecord> {
         val client = getClient()
-        val start = now.minus(days, ChronoUnit.DAYS)
+        val startDate = now.atZone(zoneId).toLocalDate().minusDays((days - 1L).coerceAtLeast(0L))
+        val start = startDate.atStartOfDay(zoneId).toInstant()
+        val end = now.plus(1L, ChronoUnit.HOURS)
         val results = mutableListOf<WeightRecord>()
         var pageToken: String? = null
         do {
             val response = client.readRecords(
                 ReadRecordsRequest(
                     recordType = WeightRecord::class,
-                    timeRangeFilter = TimeRangeFilter.between(start, now),
+                    timeRangeFilter = TimeRangeFilter.between(start, end),
                     pageToken = pageToken
                 )
             )

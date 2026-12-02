@@ -22,6 +22,8 @@ val AppJson: Json = Json {
 data class HealthConnectSyncRequest(
     val syncedAt: String,
     val timezone: String,
+    val windowStartDate: String? = null,
+    val windowEndDate: String? = null,
     val nutrition: List<NutritionItemDto>,
     val weights: List<WeightItemDto>,
     val deletedNutritionIds: List<String> = emptyList(),

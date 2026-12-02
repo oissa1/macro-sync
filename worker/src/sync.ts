@@ -116,6 +116,8 @@ interface SyncWeightItem {
 interface HealthConnectSyncRequest {
   syncedAt?: string;
   timezone?: string;
+  windowStartDate?: string;
+  windowEndDate?: string;
   nutrition?: SyncNutritionItem[];
   weights?: SyncWeightItem[];
   deletedNutritionIds?: string[];
@@ -165,6 +167,9 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
   let deletedNutrition = 0;
   let deletedWeights = 0;
 
+  const incomingNutritionIds = new Set<string>();
+  const incomingWeightIds = new Set<string>();
+
   if (Array.isArray(body.nutrition)) {
     for (const item of body.nutrition) {
       if (
@@ -182,6 +187,8 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
       ) {
         continue;
       }
+      const trimmedId = item.hcRecordId.trim();
+      incomingNutritionIds.add(trimmedId);
       const fiber = isFiniteNumber(item.fiberGrams) ? item.fiberGrams : 0;
       const normalizedName =
         typeof item.name === "string" && item.name.trim() ? item.name.trim() : "Food Entry";
@@ -206,7 +213,7 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
             updated_at = excluded.updated_at`,
         ).bind(
           userId,
-          item.hcRecordId.trim(),
+          trimmedId,
           item.date,
           item.startTime.trim(),
           typeof item.endTime === "string" && item.endTime.trim() ? item.endTime.trim() : null,
@@ -240,6 +247,8 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
       ) {
         continue;
       }
+      const trimmedId = item.hcRecordId.trim();
+      incomingWeightIds.add(trimmedId);
       statements.push(
         env.DB.prepare(
           `INSERT INTO weight_entries
@@ -254,7 +263,7 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
             updated_at = excluded.updated_at`,
         ).bind(
           userId,
-          item.hcRecordId.trim(),
+          trimmedId,
           item.date,
           item.recordedAt.trim(),
           item.weightKg,
@@ -263,6 +272,54 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
         ),
       );
       upsertedWeights++;
+    }
+  }
+
+  // Reconcile deletions within the synced calendar window:
+  // Any previously-synced Health Connect record in [windowStartDate, windowEndDate] that is no longer
+  // present in the phone's full Health Connect snapshot was deleted in MacroFactor/Health Connect.
+  const hasValidWindow =
+    typeof body.windowStartDate === "string" &&
+    typeof body.windowEndDate === "string" &&
+    isValidDateString(body.windowStartDate) &&
+    isValidDateString(body.windowEndDate) &&
+    body.windowStartDate <= body.windowEndDate;
+
+  if (hasValidWindow) {
+    const existingNut = await env.DB.prepare(
+      `SELECT id FROM nutrition_entries
+       WHERE user_id = ? AND deleted = 0 AND date >= ? AND date <= ?`,
+    )
+      .bind(userId, body.windowStartDate, body.windowEndDate)
+      .all<{ id: string }>();
+
+    for (const row of existingNut.results ?? []) {
+      if (!incomingNutritionIds.has(row.id)) {
+        statements.push(
+          env.DB.prepare(
+            "UPDATE nutrition_entries SET deleted = 1, updated_at = ? WHERE user_id = ? AND id = ?",
+          ).bind(nowIso, userId, row.id),
+        );
+        deletedNutrition++;
+      }
+    }
+
+    const existingWeights = await env.DB.prepare(
+      `SELECT id FROM weight_entries
+       WHERE user_id = ? AND deleted = 0 AND date >= ? AND date <= ? AND id NOT LIKE 'mf-xlsx-%'`,
+    )
+      .bind(userId, body.windowStartDate, body.windowEndDate)
+      .all<{ id: string }>();
+
+    for (const row of existingWeights.results ?? []) {
+      if (!incomingWeightIds.has(row.id)) {
+        statements.push(
+          env.DB.prepare(
+            "UPDATE weight_entries SET deleted = 1, updated_at = ? WHERE user_id = ? AND id = ?",
+          ).bind(nowIso, userId, row.id),
+        );
+        deletedWeights++;
+      }
     }
   }
 

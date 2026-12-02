@@ -70,12 +70,16 @@ class SyncManager(
 
             try {
                 val zoneId = ZoneId.systemDefault()
-                val nutritionRecords = healthConnect.readRecentNutrition(days = daysBack, now = now)
-                val weightRecords = healthConnect.readRecentWeights(days = daysBack, now = now)
+                val todayLocal = now.atZone(zoneId).toLocalDate()
+                val windowStartLocal = todayLocal.minusDays((daysBack - 1L).coerceAtLeast(0L))
+                val nutritionRecords = healthConnect.readRecentNutrition(days = daysBack, now = now, zoneId = zoneId)
+                val weightRecords = healthConnect.readRecentWeights(days = daysBack, now = now, zoneId = zoneId)
 
                 val request = HealthConnectSyncRequest(
                     syncedAt = syncedAtIso,
                     timezone = zoneId.id,
+                    windowStartDate = windowStartLocal.toString(),
+                    windowEndDate = todayLocal.toString(),
                     nutrition = nutritionRecords.map { HealthConnectMappers.nutritionRecordToDto(it, zoneId) },
                     weights = weightRecords.map { HealthConnectMappers.weightRecordToDto(it, zoneId) },
                     deletedNutritionIds = emptyList(),

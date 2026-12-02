@@ -459,7 +459,9 @@ private fun LiveStatusCard(
                     )
                     MetricBadge(
                         label = "Weight",
-                        value = state.status?.latestWeightKg?.let { String.format(Locale.US, "%.1f kg", it) } ?: "—"
+                        value = state.status?.latestWeightKg?.let {
+                            String.format(Locale.US, "%.1f lbs", it * 2.20462262)
+                        } ?: "—"
                     )
                 }
             }
