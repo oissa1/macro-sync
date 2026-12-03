@@ -1,0 +1,428 @@
+package com.omarissa.macrosync.data
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+val AppJson: Json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = false
+    isLenient = true
+}
+
+@Serializable
+data class HealthConnectSyncRequest(
+    val syncedAt: String,
+    val timezone: String,
+    val windowStartDate: String? = null,
+    val windowEndDate: String? = null,
+    val nutrition: List<NutritionItemDto>,
+    val weights: List<WeightItemDto>,
+    val deletedNutritionIds: List<String> = emptyList(),
+    val deletedWeightIds: List<String> = emptyList()
+)
+
+@Serializable
+data class NutritionItemDto(
+    val hcRecordId: String,
+    val date: String,
+    val startTime: String,
+    val endTime: String,
+    val name: String,
+    val mealType: String = "unknown",
+    val calories: Double = 0.0,
+    val proteinGrams: Double = 0.0,
+    val carbsGrams: Double = 0.0,
+    val fatGrams: Double = 0.0,
+    val fiberGrams: Double = 0.0,
+    val sourceApp: String? = null
+)
+
+@Serializable
+data class WeightItemDto(
+    val hcRecordId: String,
+    val date: String,
+    val recordedAt: String,
+    val weightKg: Double,
+    val sourceApp: String? = null
+)
+
+@Serializable
+data class HealthConnectSyncResponse(
+    val ok: Boolean = true,
+    val upsertedNutrition: Int = 0,
+    val upsertedWeights: Int = 0,
+    val pendingWrites: List<PendingWriteDto> = emptyList(),
+    val error: String? = null
+)
+
+@Serializable
+data class PendingWriteDto(
+    val id: String,
+    val kind: String,
+    val payload: JsonElement,
+    val createdAt: String? = null
+)
+
+@Serializable
+data class PendingNutritionPayload(
+    val name: String? = null,
+    val mealType: String = "unknown",
+    val calories: Double = 0.0,
+    val proteinGrams: Double = 0.0,
+    val carbsGrams: Double = 0.0,
+    val fatGrams: Double = 0.0,
+    val fiberGrams: Double = 0.0,
+    val startTime: String? = null,
+    val endTime: String? = null,
+    val date: String? = null
+)
+
+@Serializable
+data class PendingWeightPayload(
+    val weightKg: Double,
+    val recordedAt: String? = null,
+    val date: String? = null
+)
+
+@Serializable
+data class PendingDeleteNutritionPayload(
+    val hcRecordId: String
+)
+
+@Serializable
+data class PendingUpdateNutritionPayload(
+    val hcRecordId: String,
+    val name: String? = null,
+    val mealType: String = "unknown",
+    val calories: Double = 0.0,
+    val proteinGrams: Double = 0.0,
+    val carbsGrams: Double = 0.0,
+    val fatGrams: Double = 0.0,
+    val fiberGrams: Double = 0.0,
+    val startTime: String? = null,
+    val endTime: String? = null,
+    val date: String? = null
+)
+
+@Serializable
+data class SyncAckRequest(
+    val results: List<SyncAckItemDto>
+)
+
+@Serializable
+data class SyncAckItemDto(
+    val id: String,
+    val status: String,
+    val hcRecordId: String? = null,
+    val error: String? = null
+)
+
+@Serializable
+data class SyncAckResponse(
+    val ok: Boolean = true,
+    val acknowledged: Int = 0,
+    val error: String? = null
+)
+
+@Serializable
+data class MobileAuthUser(
+    val id: String? = null,
+    val email: String,
+    val name: String? = null
+)
+
+@Serializable
+data class MobileAuthExchangeRequest(
+    val code: String,
+    val codeVerifier: String,
+    val deviceName: String
+)
+
+@Serializable
+data class MobileAuthExchangeResult(
+    val ok: Boolean = false,
+    val token: String? = null,
+    val user: MobileAuthUser? = null,
+    val error: String? = null
+)
+
+data class MacroTotals(
+    val calories: Double = 0.0,
+    val proteinGrams: Double = 0.0,
+    val carbsGrams: Double = 0.0,
+    val fatGrams: Double = 0.0,
+    val fiberGrams: Double? = null
+)
+
+data class StatusSummary(
+    val ok: Boolean = true,
+    val date: String? = null,
+    val consumed: MacroTotals? = null,
+    val target: MacroTotals? = null,
+    val expenditureKcal: Double? = null,
+    val expenditureDate: String? = null,
+    val latestWeightKg: Double? = null,
+    val pendingWritesCount: Int = 0,
+    val lastSyncAt: String? = null,
+    val user: MobileAuthUser? = null
+)
+
+data class MacroFactorImportResult(
+    val ok: Boolean,
+    val filename: String,
+    val targetsCount: Int = 0,
+    val expenditureCount: Int = 0,
+    val weightsCount: Int = 0,
+    val nutritionCount: Int = 0,
+    val message: String? = null,
+    val error: String? = null
+)
+
+data class TodayFoodEntry(
+    val hcRecordId: String,
+    val name: String,
+    val mealType: String,
+    val timeLabel: String,
+    val startTimeEpochMs: Long,
+    val calories: Double,
+    val proteinGrams: Double,
+    val carbsGrams: Double,
+    val fatGrams: Double,
+    val sourceApp: String,
+    val canDelete: Boolean = sourceApp == MACROSYNC_PACKAGE
+) {
+    companion object {
+        const val MACROSYNC_PACKAGE = "com.omarissa.macrosync"
+    }
+}
+
+object FlexibleParsers {
+
+    fun parsePendingWriteObject(element: JsonElement): JsonObject {
+        return when (element) {
+            is JsonObject -> element
+            is JsonPrimitive -> {
+                if (element.isString) {
+                    AppJson.parseToJsonElement(element.content).jsonObject
+                } else {
+                    error("Unsupported pending write payload primitive: $element")
+                }
+            }
+            else -> error("Unsupported pending write payload type: $element")
+        }
+    }
+
+    fun parsePendingNutrition(element: JsonElement): PendingNutritionPayload {
+        val obj = parsePendingWriteObject(element)
+        return PendingNutritionPayload(
+            name = obj.firstString("name", "foodName", "food_name", "title"),
+            mealType = obj.firstString("mealType", "meal_type") ?: "unknown",
+            calories = obj.firstDouble("calories", "kcal", "energyKcal", "energy_kcal") ?: 0.0,
+            proteinGrams = obj.firstDouble("proteinGrams", "protein_grams", "protein", "proteinG") ?: 0.0,
+            carbsGrams = obj.firstDouble("carbsGrams", "carbs_grams", "carbs", "carbsG") ?: 0.0,
+            fatGrams = obj.firstDouble("fatGrams", "fat_grams", "fat", "fatG") ?: 0.0,
+            fiberGrams = obj.firstDouble("fiberGrams", "fiber_grams", "fiber", "fiberG") ?: 0.0,
+            startTime = obj.firstString("startTime", "start_time", "loggedAt", "logged_at", "time"),
+            endTime = obj.firstString("endTime", "end_time"),
+            date = obj.firstString("date")
+        )
+    }
+
+    fun parsePendingWeight(element: JsonElement): PendingWeightPayload {
+        val obj = parsePendingWriteObject(element)
+        val kg = obj.firstDouble("weightKg", "weight_kg", "weight")
+            ?: error("Missing weightKg in pending weight payload")
+        return PendingWeightPayload(
+            weightKg = kg,
+            recordedAt = obj.firstString("recordedAt", "recorded_at", "time", "timestamp"),
+            date = obj.firstString("date")
+        )
+    }
+
+    fun parsePendingDeleteNutrition(element: JsonElement): PendingDeleteNutritionPayload {
+        val obj = parsePendingWriteObject(element)
+        val hcRecordId = obj.firstString("hcRecordId", "hc_record_id")
+            ?: error("Missing hcRecordId in pending delete_nutrition payload")
+        return PendingDeleteNutritionPayload(hcRecordId = hcRecordId)
+    }
+
+    fun parsePendingUpdateNutrition(element: JsonElement): PendingUpdateNutritionPayload {
+        val obj = parsePendingWriteObject(element)
+        val hcRecordId = obj.firstString("hcRecordId", "hc_record_id")
+            ?: error("Missing hcRecordId in pending update_nutrition payload")
+        val nutrition = parsePendingNutrition(obj)
+        return PendingUpdateNutritionPayload(
+            hcRecordId = hcRecordId,
+            name = nutrition.name,
+            mealType = nutrition.mealType,
+            calories = nutrition.calories,
+            proteinGrams = nutrition.proteinGrams,
+            carbsGrams = nutrition.carbsGrams,
+            fatGrams = nutrition.fatGrams,
+            fiberGrams = nutrition.fiberGrams,
+            startTime = nutrition.startTime,
+            endTime = nutrition.endTime,
+            date = nutrition.date
+        )
+    }
+
+    fun parseStatusSummary(jsonText: String): StatusSummary {
+        val root = AppJson.parseToJsonElement(jsonText).jsonObject
+        val todayObj = root["today"] as? JsonObject ?: root
+
+        val flatCalories = root.firstDouble("todayCalories", "today_calories")
+        val flatProtein = root.firstDouble("todayProteinGrams", "today_protein_grams")
+        val flatCarbs = root.firstDouble("todayCarbsGrams", "today_carbs_grams")
+        val flatFat = root.firstDouble("todayFatGrams", "today_fat_grams")
+        val flatFiber = root.firstDouble("todayFiberGrams", "today_fiber_grams")
+        val flatConsumed = if (
+            flatCalories != null || flatProtein != null || flatCarbs != null || flatFat != null || flatFiber != null
+        ) {
+            MacroTotals(
+                calories = flatCalories ?: 0.0,
+                proteinGrams = flatProtein ?: 0.0,
+                carbsGrams = flatCarbs ?: 0.0,
+                fatGrams = flatFat ?: 0.0,
+                fiberGrams = flatFiber
+            )
+        } else {
+            null
+        }
+
+        val flatTargetCalories = root.firstDouble("todayTargetCalories", "today_target_calories")
+        val flatTargetProtein = root.firstDouble("todayTargetProteinGrams", "today_target_protein_grams")
+        val flatTargetCarbs = root.firstDouble("todayTargetCarbsGrams", "today_target_carbs_grams")
+        val flatTargetFat = root.firstDouble("todayTargetFatGrams", "today_target_fat_grams")
+        val flatTarget = if (
+            flatTargetCalories != null || flatTargetProtein != null || flatTargetCarbs != null || flatTargetFat != null
+        ) {
+            MacroTotals(
+                calories = flatTargetCalories ?: 0.0,
+                proteinGrams = flatTargetProtein ?: 0.0,
+                carbsGrams = flatTargetCarbs ?: 0.0,
+                fatGrams = flatTargetFat ?: 0.0
+            )
+        } else {
+            null
+        }
+
+        val consumedObj = (todayObj["consumed"] as? JsonObject)
+            ?: (root["consumed"] as? JsonObject)
+            ?: (todayObj["totals"] as? JsonObject)
+        val targetObj = (todayObj["target"] as? JsonObject)
+            ?: (todayObj["targets"] as? JsonObject)
+            ?: (root["target"] as? JsonObject)
+            ?: (root["targets"] as? JsonObject)
+            ?: (root["latestTarget"] as? JsonObject)
+
+        val expenditureObj = (root["latestExpenditure"] as? JsonObject)
+            ?: (root["expenditure"] as? JsonObject)
+            ?: (todayObj["expenditure"] as? JsonObject)
+
+        val expenditureKcal = root.firstDouble("latestExpenditureKcal", "expenditureKcal", "expenditure_kcal", "tdee")
+            ?: expenditureObj?.firstDouble("expenditureKcal", "expenditure_kcal", "kcal", "tdee", "value")
+        val expenditureDate = root.firstString("expenditureDate", "expenditure_date")
+            ?: expenditureObj?.firstString("date")
+
+        val weightObj = (root["latestWeight"] as? JsonObject) ?: (root["weight"] as? JsonObject)
+        val latestWeightKg = root.firstDouble("latestTrendWeightKg", "latestWeightKg", "weightKg")
+            ?: weightObj?.firstDouble("weightKg", "weight_kg", "scaleWeightKg", "trendWeightKg")
+
+        val pendingWritesCount = root.firstInt(
+            "pendingWriteCount",
+            "pending_write_count",
+            "pendingWrites",
+            "pendingWritesCount",
+            "pending_writes",
+            "pending_writes_count"
+        )
+            ?: (root["pendingWrites"]?.let { if (it is kotlinx.serialization.json.JsonArray) it.size else null })
+            ?: 0
+
+        val userObj = root["user"] as? JsonObject
+        val user = userObj?.firstString("email")?.let { email ->
+            MobileAuthUser(
+                id = userObj.firstString("id"),
+                email = email,
+                name = userObj.firstString("name")
+            )
+        }
+
+        return StatusSummary(
+            ok = root["ok"]?.jsonPrimitive?.booleanOrNull ?: true,
+            date = root.firstString("todayDate", "today_date")
+                ?: todayObj.firstString("date")
+                ?: root.firstString("date"),
+            consumed = consumedObj?.toMacroTotals() ?: flatConsumed,
+            target = targetObj?.toMacroTotals() ?: flatTarget,
+            expenditureKcal = expenditureKcal,
+            expenditureDate = expenditureDate,
+            latestWeightKg = latestWeightKg,
+            pendingWritesCount = pendingWritesCount,
+            lastSyncAt = root.firstString("lastSyncAt", "last_sync_at", "syncedAt")
+                ?: (root["lastSync"] as? JsonObject)?.firstString("syncedAt", "synced_at", "lastSyncAt"),
+            user = user
+        )
+    }
+
+    fun parseImportResult(jsonText: String, filename: String): MacroFactorImportResult {
+        val root = AppJson.parseToJsonElement(jsonText).jsonObject
+        val importedObj = (root["imported"] as? JsonObject) ?: (root["counts"] as? JsonObject) ?: root
+
+        return MacroFactorImportResult(
+            ok = root["ok"]?.jsonPrimitive?.booleanOrNull ?: true,
+            filename = filename,
+            targetsCount = importedObj.firstInt("targetsUpdated", "targets", "dailyTargets", "importedTargets", "targetsImported", "targetRows") ?: 0,
+            expenditureCount = importedObj.firstInt("expenditure", "importedExpenditure", "expenditureImported", "expenditureRows") ?: 0,
+            weightsCount = importedObj.firstInt("weights", "weight", "importedWeights", "weightsImported", "weightRows") ?: 0,
+            nutritionCount = importedObj.firstInt("nutrition", "importedNutrition", "nutritionImported", "nutritionRows") ?: 0,
+            message = root.firstString("message"),
+            error = root.firstString("error")
+        )
+    }
+
+    private fun JsonObject.toMacroTotals(): MacroTotals {
+        return MacroTotals(
+            calories = firstDouble("calories", "kcal", "energyKcal", "caloriesKcal") ?: 0.0,
+            proteinGrams = firstDouble("proteinGrams", "protein_grams", "protein", "proteinG") ?: 0.0,
+            carbsGrams = firstDouble("carbsGrams", "carbs_grams", "carbs", "carbsG") ?: 0.0,
+            fatGrams = firstDouble("fatGrams", "fat_grams", "fat", "fatG") ?: 0.0,
+            fiberGrams = firstDouble("fiberGrams", "fiber_grams", "fiber", "fiberG")
+        )
+    }
+
+    private fun JsonObject.firstString(vararg keys: String): String? {
+        for (key in keys) {
+            val primitive = this[key] as? JsonPrimitive ?: continue
+            if (primitive.isString && primitive.content.isNotBlank()) {
+                return primitive.content
+            }
+        }
+        return null
+    }
+
+    private fun JsonObject.firstDouble(vararg keys: String): Double? {
+        for (key in keys) {
+            val primitive = this[key] as? JsonPrimitive ?: continue
+            primitive.doubleOrNull?.let { return it }
+        }
+        return null
+    }
+
+    private fun JsonObject.firstInt(vararg keys: String): Int? {
+        for (key in keys) {
+            val primitive = this[key] as? JsonPrimitive ?: continue
+            primitive.intOrNull?.let { return it }
+        }
+        return null
+    }
+}

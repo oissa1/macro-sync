@@ -1,4 +1,27 @@
+# Dependencies
 node_modules/
+.wrangler/
+
+# Environment & Secrets
 .env
-lib/
-temp-repo/
+.dev.vars
+*.local
+
+# Build outputs
+dist/
+build/
+
+# Android
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/app/build/
+android/build/
+*.iml
+.idea/
+*.keystore
+*.jks
+
+# OS
+.DS_Store
+Thumbs.db

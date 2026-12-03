@@ -1,0 +1,41 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "macro-sync-worker",
+  "main": "src/index.ts",
+  "assets": {
+    "directory": "./public"
+  },
+  "compatibility_date": "2026-12-02",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "macro-sync-db",
+      "database_id": "b81f3049-682f-40e7-85fe-0bb0fd5bf1f3",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "macros.omarissa.dev",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "DEFAULT_TIMEZONE": "America/Los_Angeles",
+    "MCP_PUBLIC_URL": "https://macros.omarissa.dev"
+  }
+  // Required runtime secrets (set via `wrangler secret put <NAME>` or `.dev.vars` locally):
+  // - JWT_SECRET           : High-entropy random string for signing OAuth 2.1 & web session HS256 JWTs
+  // - GOOGLE_CLIENT_ID     : Google OAuth 2.0 Web Client ID (dedicated to Macro-Sync)
+  // - GOOGLE_CLIENT_SECRET : Google OAuth 2.0 Web Client Secret
+  // Optional runtime variable/secret:
+  // - ALLOWED_EMAILS       : Comma-separated allowlist of verified Google emails (if unset/blank, any verified Google email is allowed)
+  // - MCP_PUBLIC_URL       : Public base URL (e.g. https://macros.omarissa.dev)
+}

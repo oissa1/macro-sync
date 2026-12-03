@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MacroSync</string>
+    <string name="rationale_title">MacroSync Privacy &amp; Health Connect</string>
+    <string name="share_import_label">Import to MacroSync</string>
+</resources>
