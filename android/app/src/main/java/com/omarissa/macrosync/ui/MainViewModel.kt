@@ -11,8 +11,10 @@ import com.omarissa.macrosync.data.MacroFactorImportResult
 import com.omarissa.macrosync.data.PkceHelper
 import com.omarissa.macrosync.data.SettingsStore
 import com.omarissa.macrosync.data.StatusSummary
+import com.omarissa.macrosync.data.TodayFoodEntry
 import com.omarissa.macrosync.health.HealthConnectAvailability
 import com.omarissa.macrosync.health.HealthConnectHelper
+import com.omarissa.macrosync.health.HealthConnectMappers
 import com.omarissa.macrosync.health.PermissionSummary
 import com.omarissa.macrosync.sync.SyncManager
 import com.omarissa.macrosync.sync.SyncScheduler
@@ -23,6 +25,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 data class MainUiState(
     val serverUrl: String = SettingsStore.DEFAULT_SERVER_URL,
@@ -37,6 +42,10 @@ data class MainUiState(
     val status: StatusSummary? = null,
     val isRefreshingStatus: Boolean = false,
     val statusError: String? = null,
+    val todayEntries: List<TodayFoodEntry> = emptyList(),
+    val selectedDayOffset: Int = 0,
+    val selectedDateLabel: String = "Today",
+    val deletingEntryId: String? = null,
     val isSyncing: Boolean = false,
     val lastSyncAt: String? = null,
     val lastSyncStatus: String? = null,
@@ -44,7 +53,10 @@ data class MainUiState(
     val isImporting: Boolean = false,
     val lastImportResult: MacroFactorImportResult? = null,
     val snackbarMessage: String? = null
-)
+) {
+    val canStepBackward: Boolean get() = selectedDayOffset > -6
+    val canStepForward: Boolean get() = selectedDayOffset < 0
+}
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -79,6 +91,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private var refreshStatusJob: Job? = null
+    private var refreshTodayEntriesJob: Job? = null
+    private var recentEntriesByDate: Map<String, List<TodayFoodEntry>> = emptyMap()
 
     init {
         refreshPermissions()
@@ -272,6 +286,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (signedIn) {
                         refreshStatus()
                     }
+                    refreshTodayEntries()
                 } else {
                     _uiState.update {
                         it.copy(
@@ -333,6 +348,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshAll() {
+        refreshPermissions()
+        refreshStatus()
+    }
+
     fun refreshPermissions() {
         viewModelScope.launch {
             val availability = healthConnect.getAvailability()
@@ -343,6 +363,117 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     availability = availability,
                     permissions = summary
                 )
+            }
+            refreshTodayEntries()
+        }
+    }
+
+    fun stepFoodLogDate(delta: Int) {
+        val zoneId = ZoneId.systemDefault()
+        val today = LocalDate.now(zoneId)
+        _uiState.update { state ->
+            val newOffset = (state.selectedDayOffset + delta).coerceIn(-6, 0)
+            val targetDate = today.plusDays(newOffset.toLong()).toString()
+            state.copy(
+                selectedDayOffset = newOffset,
+                selectedDateLabel = HealthConnectMappers.formatDayStepperLabel(newOffset, today),
+                todayEntries = recentEntriesByDate[targetDate].orEmpty()
+            )
+        }
+    }
+
+    fun refreshTodayEntries() {
+        refreshTodayEntriesJob?.cancel()
+        refreshTodayEntriesJob = viewModelScope.launch {
+            loadTodayEntriesInternal()
+        }
+    }
+
+    private suspend fun loadTodayEntriesInternal() {
+        if (healthConnect.getAvailability() != HealthConnectAvailability.AVAILABLE) {
+            recentEntriesByDate = emptyMap()
+            _uiState.update { it.copy(todayEntries = emptyList()) }
+            return
+        }
+        val perms = try {
+            healthConnect.getPermissionSummary()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            PermissionSummary(emptySet(), HealthConnectHelper.ALL_PERMISSIONS)
+        }
+        if (!perms.allCoreGranted) {
+            recentEntriesByDate = emptyMap()
+            _uiState.update { it.copy(todayEntries = emptyList()) }
+            return
+        }
+        try {
+            val now = Instant.now()
+            val zoneId = ZoneId.systemDefault()
+            val today = LocalDate.now(zoneId)
+            val records = healthConnect.readRecentNutrition(
+                days = 7L,
+                now = now,
+                zoneId = zoneId
+            )
+            recentEntriesByDate = HealthConnectMappers.nutritionRecordsToEntriesByDate(
+                records = records,
+                zoneId = zoneId
+            )
+            _uiState.update { state ->
+                val targetDate = today.plusDays(state.selectedDayOffset.toLong()).toString()
+                state.copy(
+                    selectedDateLabel = HealthConnectMappers.formatDayStepperLabel(state.selectedDayOffset, today),
+                    todayEntries = recentEntriesByDate[targetDate].orEmpty()
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep existing entries if a transient read error occurs
+        }
+    }
+
+    fun deleteFoodEntry(entry: TodayFoodEntry) {
+        if (!entry.canDelete) return
+        if (_uiState.value.deletingEntryId != null) return
+
+        _uiState.update { it.copy(deletingEntryId = entry.hcRecordId) }
+        viewModelScope.launch {
+            try {
+                healthConnect.deleteNutrition(entry.hcRecordId)
+                loadTodayEntriesInternal()
+                if (settingsStore.isSignedIn()) {
+                    val syncResult = syncManager.runSync(isBackground = false)
+                    _uiState.update {
+                        it.copy(
+                            lastSyncAt = settingsStore.lastSyncAt,
+                            lastSyncStatus = settingsStore.lastSyncStatus,
+                            lastSyncError = settingsStore.lastSyncError
+                        )
+                    }
+                    if (syncResult.ok) {
+                        refreshStatus()
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        deletingEntryId = null,
+                        snackbarMessage = "Deleted ${entry.name}"
+                    )
+                }
+            } catch (e: CancellationException) {
+                if (_uiState.value.deletingEntryId == entry.hcRecordId) {
+                    _uiState.update { it.copy(deletingEntryId = null) }
+                }
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        deletingEntryId = null,
+                        snackbarMessage = "Failed to delete ${entry.name}: ${e.message ?: "Unknown error"}"
+                    )
+                }
             }
         }
     }
@@ -410,6 +541,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (result.ok) {
                 refreshStatus()
             }
+            refreshTodayEntries()
         }
     }
 

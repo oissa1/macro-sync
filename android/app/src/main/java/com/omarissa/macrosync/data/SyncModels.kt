@@ -187,6 +187,24 @@ data class MacroFactorImportResult(
     val error: String? = null
 )
 
+data class TodayFoodEntry(
+    val hcRecordId: String,
+    val name: String,
+    val mealType: String,
+    val timeLabel: String,
+    val startTimeEpochMs: Long,
+    val calories: Double,
+    val proteinGrams: Double,
+    val carbsGrams: Double,
+    val fatGrams: Double,
+    val sourceApp: String,
+    val canDelete: Boolean = sourceApp == MACROSYNC_PACKAGE
+) {
+    companion object {
+        const val MACROSYNC_PACKAGE = "com.omarissa.macrosync"
+    }
+}
+
 object FlexibleParsers {
 
     fun parsePendingWriteObject(element: JsonElement): JsonObject {

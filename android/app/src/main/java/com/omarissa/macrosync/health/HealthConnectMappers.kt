@@ -10,16 +10,20 @@ import com.omarissa.macrosync.data.NutritionItemDto
 import com.omarissa.macrosync.data.PendingNutritionPayload
 import com.omarissa.macrosync.data.PendingUpdateNutritionPayload
 import com.omarissa.macrosync.data.PendingWeightPayload
+import com.omarissa.macrosync.data.TodayFoodEntry
 import com.omarissa.macrosync.data.WeightItemDto
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 object HealthConnectMappers {
 
     private val DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
+    private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val STEPPER_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
 
     fun mealTypeToString(mealType: Int): String = when (mealType) {
         MealType.MEAL_TYPE_BREAKFAST -> "breakfast"
@@ -39,6 +43,75 @@ object HealthConnectMappers {
 
     fun formatLocalDate(instant: Instant, zoneId: ZoneId = ZoneId.systemDefault()): String {
         return instant.atZone(zoneId).toLocalDate().format(DATE_FORMATTER)
+    }
+
+    fun formatLocalTime(instant: Instant, zoneId: ZoneId = ZoneId.systemDefault()): String {
+        return instant.atZone(zoneId).format(TIME_FORMATTER)
+    }
+
+    fun formatSourceAppLabel(packageName: String): String {
+        val trimmed = packageName.trim()
+        if (trimmed.isEmpty()) return "Unknown"
+        val lower = trimmed.lowercase(Locale.US)
+        return when {
+            lower == TodayFoodEntry.MACROSYNC_PACKAGE -> "MacroSync"
+            lower == "com.sbs.diet" || lower.contains("macrofactor") -> "MacroFactor"
+            lower.contains("myfitnesspal") -> "MyFitnessPal"
+            lower.contains("cronometer") -> "Cronometer"
+            lower.contains("fitbit") -> "Fitbit"
+            lower.contains("loseit") -> "Lose It!"
+            else -> {
+                val segment = trimmed.split('.').lastOrNull { it.isNotBlank() && it != "android" && it != "app" }
+                    ?: trimmed.substringAfterLast('.')
+                segment.replaceFirstChar { ch ->
+                    if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
+                }
+            }
+        }
+    }
+
+    fun formatDayStepperLabel(dayOffset: Int, today: LocalDate = LocalDate.now()): String {
+        return when (dayOffset) {
+            0 -> "Today"
+            -1 -> "Yesterday"
+            else -> today.plusDays(dayOffset.toLong()).format(STEPPER_DATE_FORMATTER)
+        }
+    }
+
+    fun nutritionRecordsToEntriesByDate(
+        records: List<NutritionRecord>,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Map<String, List<TodayFoodEntry>> {
+        return records
+            .groupBy { formatLocalDate(it.startTime, zoneId) }
+            .mapValues { (_, dayRecords) ->
+                dayRecords
+                    .map { record ->
+                        val sourceApp = record.metadata.dataOrigin.packageName
+                        TodayFoodEntry(
+                            hcRecordId = record.metadata.id,
+                            name = record.name?.trim()?.takeIf { it.isNotEmpty() } ?: "Food Entry",
+                            mealType = mealTypeToString(record.mealType),
+                            timeLabel = formatLocalTime(record.startTime, zoneId),
+                            startTimeEpochMs = record.startTime.toEpochMilli(),
+                            calories = record.energy?.inKilocalories ?: 0.0,
+                            proteinGrams = record.protein?.inGrams ?: 0.0,
+                            carbsGrams = record.totalCarbohydrate?.inGrams ?: 0.0,
+                            fatGrams = record.totalFat?.inGrams ?: 0.0,
+                            sourceApp = sourceApp,
+                            canDelete = sourceApp == TodayFoodEntry.MACROSYNC_PACKAGE
+                        )
+                    }
+                    .sortedBy { it.startTimeEpochMs }
+            }
+    }
+
+    fun nutritionRecordsToTodayEntries(
+        records: List<NutritionRecord>,
+        todayDate: String = LocalDate.now().format(DATE_FORMATTER),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): List<TodayFoodEntry> {
+        return nutritionRecordsToEntriesByDate(records, zoneId)[todayDate].orEmpty()
     }
 
     fun nutritionRecordToDto(
