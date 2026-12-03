@@ -142,11 +142,12 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
   // Track latest date per day-of-week when inferring targets from dated rows or versioned program sheets
   const latestTargetDateByDow = new Map<number, string>();
   const latestProgramDateByDow = new Map<number, string>();
-  let activeWeightGoal: {
+  type ParsedWeightGoal = {
     goalType?: string;
     targetWeightKg?: number;
     goalRateKgPerWeek?: number;
-  } | null = null;
+  };
+  let activeWeightGoal: ParsedWeightGoal | null = null;
 
   const mergeExp = (date: string, patch: ParsedExpenditure) => {
     const existing = expenditureByDate.get(date) ?? {};
@@ -185,7 +186,7 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
       const wgRateCol = findColumn(headers, [(h) => h.includes("goal rate") || h.includes("weekly rate")]);
       const wgStartWeightCol = findColumn(headers, [(h) => h.includes("starting trend weight"), (h) => h.includes("starting scale weight")]);
       if (wgGoalCol) {
-        let fallbackGoal: typeof activeWeightGoal = null;
+        let fallbackGoal: ParsedWeightGoal | null = null;
         for (const row of rows) {
           const goalVal = row[wgGoalCol];
           if (typeof goalVal !== "string" || !goalVal.trim()) continue;
