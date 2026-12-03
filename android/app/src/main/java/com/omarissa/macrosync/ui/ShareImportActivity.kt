@@ -213,6 +213,9 @@ private fun ShareImportScreen(
                             if (outcome.nutritionCount > 0) {
                                 ImportCountRow("Nutrition Rows", outcome.nutritionCount)
                             }
+                            if (outcome.savedMealsImported > 0) {
+                                ImportCountRow("Saved Meals", outcome.savedMealsImported)
+                            }
                             if (!outcome.message.isNullOrBlank()) {
                                 Text(
                                     text = outcome.message,

@@ -103,6 +103,46 @@ function toKg(val: number, header: string | null): number {
   return Math.round(kg * 1000) / 1000;
 }
 
+function round1(val: number): number {
+  return Math.round(val * 10) / 10;
+}
+
+function fnv1a32Hex(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) {
+    hash ^= bytes[i]!;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+function slugifyMealName(name: string): string {
+  const normalized = name.trim().toLowerCase();
+  const base =
+    normalized
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 71)
+      .replace(/-+$/g, "") || "meal";
+  return `${base}-${fnv1a32Hex(normalized)}`;
+}
+
+export interface ParsedSavedMeal {
+  id: string;
+  name: string;
+  servingLabel: string | null;
+  calories: number;
+  proteinGrams: number;
+  carbsGrams: number;
+  fatGrams: number;
+  fiberGrams: number;
+  sodiumMg: number | null;
+  saturatedFatGrams: number | null;
+  sugarGrams: number | null;
+  source: "macrofactor_recipe" | "macrofactor_custom_food";
+}
+
 interface ParsedExpenditure {
   expenditureKcal?: number;
   trendWeightKg?: number;
@@ -125,6 +165,7 @@ export interface MacroFactorImportSummary {
   targets: Map<number, ParsedTarget>;
   expenditureByDate: Map<string, ParsedExpenditure>;
   weightsByDate: Map<string, number>;
+  savedMeals: ParsedSavedMeal[];
 }
 
 export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): MacroFactorImportSummary {
@@ -138,6 +179,7 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
   const explicitProgramDows = new Set<number>();
   const expenditureByDate = new Map<string, ParsedExpenditure>();
   const weightsByDate = new Map<string, number>();
+  const savedMealsById = new Map<string, ParsedSavedMeal>();
 
   // Track latest date per day-of-week when inferring targets from dated rows or versioned program sheets
   const latestTargetDateByDow = new Map<number, string>();
@@ -177,6 +219,155 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
     const dayCol = findColumn(headers, [
       (h) => h === "day" || h === "day of week" || h === "weekday" || h.includes("weekday"),
     ]);
+
+    // 0a. Recipes & Custom Foods sheets -> saved_meals
+    if (sheetNorm === "recipes" || sheetNorm.includes("recipe")) {
+      const nameCol = findColumn(headers, [
+        (h) => h === "recipe name",
+        (h) => h === "name" || h.includes("recipe"),
+      ]);
+      const servingQtyCol = findColumn(headers, [
+        (h) => h.includes("serving qty") || h.includes("servings") || h === "qty",
+      ]);
+      const calCol = findColumn(headers, [(h) => h.includes("calorie") || h === "kcal"]);
+      const proCol = findColumn(headers, [(h) => h.includes("protein")]);
+      const carbCol = findColumn(headers, [(h) => h.includes("carb")]);
+      const fatCol = findColumn(headers, [
+        (h) => h === "fat g" || h === "fat" || (h.startsWith("fat ") && !h.includes("saturated")),
+      ]);
+      const fiberCol = findColumn(headers, [(h) => h.includes("fiber")]);
+      const sodiumCol = findColumn(headers, [(h) => h.includes("sodium")]);
+      const satFatCol = findColumn(headers, [(h) => h.includes("saturated fat")]);
+      const sugarCol = findColumn(headers, [(h) => h.includes("sugar")]);
+
+      if (nameCol && calCol && proCol && carbCol && fatCol) {
+        for (const row of rows) {
+          const rawName = row[nameCol];
+          if (typeof rawName !== "string" || !rawName.trim()) continue;
+          const name = rawName.trim();
+          const rawCal = parseNumber(row[calCol]);
+          const rawPro = parseNumber(row[proCol]);
+          const rawCarb = parseNumber(row[carbCol]);
+          const rawFat = parseNumber(row[fatCol]);
+          if (
+            rawCal === null ||
+            rawPro === null ||
+            rawCarb === null ||
+            rawFat === null ||
+            rawCal < 0 ||
+            rawPro < 0 ||
+            rawCarb < 0 ||
+            rawFat < 0
+          ) {
+            continue;
+          }
+          const rawQty = servingQtyCol ? parseNumber(row[servingQtyCol]) : null;
+          const divisor = rawQty !== null && rawQty > 0 ? rawQty : 1;
+          const rawFiber = fiberCol ? parseNumber(row[fiberCol]) : null;
+          const rawSodium = sodiumCol ? parseNumber(row[sodiumCol]) : null;
+          const rawSatFat = satFatCol ? parseNumber(row[satFatCol]) : null;
+          const rawSugar = sugarCol ? parseNumber(row[sugarCol]) : null;
+
+          const id = `mf-recipe-${slugifyMealName(name)}`;
+          savedMealsById.set(id, {
+            id,
+            name,
+            servingLabel: "1 serving",
+            calories: round1(rawCal / divisor),
+            proteinGrams: round1(rawPro / divisor),
+            carbsGrams: round1(rawCarb / divisor),
+            fatGrams: round1(rawFat / divisor),
+            fiberGrams: rawFiber !== null && rawFiber >= 0 ? round1(rawFiber / divisor) : 0,
+            sodiumMg: rawSodium !== null && rawSodium >= 0 ? round1(rawSodium / divisor) : null,
+            saturatedFatGrams:
+              rawSatFat !== null && rawSatFat >= 0 ? round1(rawSatFat / divisor) : null,
+            sugarGrams: rawSugar !== null && rawSugar >= 0 ? round1(rawSugar / divisor) : null,
+            source: "macrofactor_recipe",
+          });
+        }
+      }
+      continue;
+    }
+
+    if (sheetNorm === "custom foods" || sheetNorm.includes("custom food")) {
+      const nameCol = findColumn(headers, [
+        (h) => h === "food name",
+        (h) => h === "name" || h.includes("food"),
+      ]);
+      const servingSizeCol = findColumn(headers, [(h) => h.includes("serving size")]);
+      const servingQtyCol = findColumn(headers, [
+        (h) => h.includes("serving qty") || h === "qty",
+      ]);
+      const calCol = findColumn(headers, [(h) => h.includes("calorie") || h === "kcal"]);
+      const proCol = findColumn(headers, [(h) => h.includes("protein")]);
+      const carbCol = findColumn(headers, [(h) => h.includes("carb")]);
+      const fatCol = findColumn(headers, [
+        (h) => h === "fat g" || h === "fat" || (h.startsWith("fat ") && !h.includes("saturated")),
+      ]);
+      const fiberCol = findColumn(headers, [(h) => h.includes("fiber")]);
+      const sodiumCol = findColumn(headers, [(h) => h.includes("sodium")]);
+      const satFatCol = findColumn(headers, [(h) => h.includes("saturated fat")]);
+      const sugarCol = findColumn(headers, [(h) => h.includes("sugar")]);
+
+      if (nameCol && calCol && proCol && carbCol && fatCol) {
+        for (const row of rows) {
+          const rawName = row[nameCol];
+          if (typeof rawName !== "string" || !rawName.trim()) continue;
+          const name = rawName.trim();
+          const cal = parseNumber(row[calCol]);
+          const pro = parseNumber(row[proCol]);
+          const carb = parseNumber(row[carbCol]);
+          const fat = parseNumber(row[fatCol]);
+          if (
+            cal === null ||
+            pro === null ||
+            carb === null ||
+            fat === null ||
+            cal < 0 ||
+            pro < 0 ||
+            carb < 0 ||
+            fat < 0
+          ) {
+            continue;
+          }
+          const fiber = fiberCol ? parseNumber(row[fiberCol]) : null;
+          const sodium = sodiumCol ? parseNumber(row[sodiumCol]) : null;
+          const satFat = satFatCol ? parseNumber(row[satFatCol]) : null;
+          const sugar = sugarCol ? parseNumber(row[sugarCol]) : null;
+
+          const sizeStr =
+            servingSizeCol && row[servingSizeCol] !== null && row[servingSizeCol] !== undefined
+              ? String(row[servingSizeCol]).trim()
+              : "";
+          const qtyVal = servingQtyCol ? parseNumber(row[servingQtyCol]) : null;
+          let servingLabel: string | null = null;
+          if (qtyVal !== null && qtyVal > 0 && sizeStr) {
+            servingLabel = `${qtyVal} ${sizeStr}`;
+          } else if (sizeStr) {
+            servingLabel = sizeStr;
+          } else if (qtyVal !== null && qtyVal > 0) {
+            servingLabel = `${qtyVal} serving`;
+          }
+
+          const id = `mf-custom-${slugifyMealName(name)}`;
+          savedMealsById.set(id, {
+            id,
+            name,
+            servingLabel,
+            calories: round1(cal),
+            proteinGrams: round1(pro),
+            carbsGrams: round1(carb),
+            fatGrams: round1(fat),
+            fiberGrams: fiber !== null && fiber >= 0 ? round1(fiber) : 0,
+            sodiumMg: sodium !== null && sodium >= 0 ? round1(sodium) : null,
+            saturatedFatGrams: satFat !== null && satFat >= 0 ? round1(satFat) : null,
+            sugarGrams: sugar !== null && sugar >= 0 ? round1(sugar) : null,
+            source: "macrofactor_custom_food",
+          });
+        }
+      }
+      continue;
+    }
 
     // 0. Weight Goals sheet (active goal type, target weight, weekly rate)
     if (sheetNorm.includes("weight goal")) {
@@ -422,7 +613,13 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
     }
   }
 
-  return { sheetsFound, targets, expenditureByDate, weightsByDate };
+  return {
+    sheetsFound,
+    targets,
+    expenditureByDate,
+    weightsByDate,
+    savedMeals: Array.from(savedMealsById.values()),
+  };
 }
 
 export async function handleMacroFactorImport(request: Request, env: Env): Promise<Response> {
@@ -542,6 +739,45 @@ export async function handleMacroFactorImport(request: Request, env: Env): Promi
     );
   }
 
+  for (const meal of parsed.savedMeals) {
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO saved_meals
+          (user_id, id, name, serving_label, calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg, saturated_fat_g, sugar_g, source, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+         ON CONFLICT(user_id, id) DO UPDATE SET
+          name = excluded.name,
+          serving_label = excluded.serving_label,
+          calories = excluded.calories,
+          protein_g = excluded.protein_g,
+          carbs_g = excluded.carbs_g,
+          fat_g = excluded.fat_g,
+          fiber_g = excluded.fiber_g,
+          sodium_mg = excluded.sodium_mg,
+          saturated_fat_g = excluded.saturated_fat_g,
+          sugar_g = excluded.sugar_g,
+          source = excluded.source,
+          updated_at = excluded.updated_at`,
+      ).bind(
+        userId,
+        meal.id,
+        meal.name,
+        meal.servingLabel,
+        meal.calories,
+        meal.proteinGrams,
+        meal.carbsGrams,
+        meal.fatGrams,
+        meal.fiberGrams,
+        meal.sodiumMg,
+        meal.saturatedFatGrams,
+        meal.sugarGrams,
+        meal.source,
+        nowIso,
+        nowIso,
+      ),
+    );
+  }
+
   statements.push(
     env.DB.prepare(
       `INSERT INTO sync_meta (user_id, key, value, updated_at) VALUES (?, 'last_xlsx_import_at', ?, ?)
@@ -569,6 +805,7 @@ export async function handleMacroFactorImport(request: Request, env: Env): Promi
     targetsUpdated: parsed.targets.size,
     expenditureRows: parsed.expenditureByDate.size,
     weightRows: parsed.weightsByDate.size,
+    savedMealsImported: parsed.savedMeals.length,
   });
 
   return jsonResponse({
@@ -578,6 +815,7 @@ export async function handleMacroFactorImport(request: Request, env: Env): Promi
     targetRows: parsed.targets.size,
     expenditureRows: parsed.expenditureByDate.size,
     weightRows: parsed.weightsByDate.size,
+    savedMealsImported: parsed.savedMeals.length,
     latestExpenditureKcal: latestExp?.expenditure_kcal ?? null,
     latestTrendWeightKg: latestExp?.trend_weight_kg ?? null,
   });

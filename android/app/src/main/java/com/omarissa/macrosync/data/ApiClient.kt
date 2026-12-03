@@ -85,6 +85,44 @@ class ApiClient(
         }
     }
 
+    suspend fun retryFailedWrites(
+        serverUrl: String,
+        token: String
+    ): RetryFailedWritesResponse = withContext(Dispatchers.IO) {
+        val endpoint = "${SettingsStore.normalizeServerUrl(serverUrl)}/api/sync/retry-failed"
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        executeAndReadBody(request) { responseBody ->
+            if (responseBody.isBlank()) {
+                RetryFailedWritesResponse(ok = true)
+            } else {
+                AppJson.decodeFromString<RetryFailedWritesResponse>(responseBody)
+            }
+        }
+    }
+
+    suspend fun fetchSavedMeals(
+        serverUrl: String,
+        token: String
+    ): List<SavedMealDto> = withContext(Dispatchers.IO) {
+        val endpoint = "${SettingsStore.normalizeServerUrl(serverUrl)}/api/saved-meals"
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+
+        executeAndReadBody(request) { responseBody ->
+            FlexibleParsers.parseSavedMeals(responseBody)
+        }
+    }
+
     suspend fun uploadMacroFactorExport(
         serverUrl: String,
         token: String,

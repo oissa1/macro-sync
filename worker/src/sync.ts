@@ -1,5 +1,5 @@
 import { sha256Hex } from "./crypto";
-import { batchInChunks } from "./db";
+import { batchInChunks, formatSavedMeal, getSyncQueueStatus } from "./db";
 import { isEmailAllowed } from "./google_auth";
 import { BodyTooLargeError, corsPreflight, jsonResponse, readTextWithLimit } from "./http";
 import { logInfo, logWarn } from "./log";
@@ -19,6 +19,8 @@ import type {
   PendingUpdateNutritionPayload,
   PendingWeightPayload,
   PendingWriteRow,
+  SavedMealRow,
+  SyncNutritionItem,
   WeightEntryRow,
 } from "./types";
 
@@ -90,21 +92,6 @@ export async function verifyDeviceBearer(
       tokenHash: row.token_hash,
     },
   };
-}
-
-interface SyncNutritionItem {
-  hcRecordId: string;
-  date: string;
-  startTime: string;
-  endTime?: string;
-  name?: string | null;
-  mealType?: string;
-  calories: number;
-  proteinGrams: number;
-  carbsGrams: number;
-  fatGrams: number;
-  fiberGrams?: number;
-  sourceApp?: string;
 }
 
 interface SyncWeightItem {
@@ -192,13 +179,18 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
       const trimmedId = item.hcRecordId.trim();
       incomingNutritionIds.add(trimmedId);
       const fiber = isFiniteNumber(item.fiberGrams) ? item.fiberGrams : 0;
+      const sodiumMg = isFiniteNumber(item.sodiumMg) ? item.sodiumMg : null;
+      const saturatedFatGrams = isFiniteNumber(item.saturatedFatGrams)
+        ? item.saturatedFatGrams
+        : null;
+      const sugarGrams = isFiniteNumber(item.sugarGrams) ? item.sugarGrams : null;
       const normalizedName =
         typeof item.name === "string" && item.name.trim() ? item.name.trim() : "Food Entry";
       statements.push(
         env.DB.prepare(
           `INSERT INTO nutrition_entries
-            (user_id, id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, source_app, deleted, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            (user_id, id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg, saturated_fat_g, sugar_g, source_app, deleted, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
            ON CONFLICT(user_id, id) DO UPDATE SET
             date = excluded.date,
             start_time = excluded.start_time,
@@ -210,6 +202,9 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
             carbs_g = excluded.carbs_g,
             fat_g = excluded.fat_g,
             fiber_g = excluded.fiber_g,
+            sodium_mg = excluded.sodium_mg,
+            saturated_fat_g = excluded.saturated_fat_g,
+            sugar_g = excluded.sugar_g,
             source_app = excluded.source_app,
             deleted = 0,
             updated_at = excluded.updated_at`,
@@ -226,6 +221,9 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
           item.carbsGrams,
           item.fatGrams,
           fiber,
+          sodiumMg,
+          saturatedFatGrams,
+          sugarGrams,
           typeof item.sourceApp === "string" && item.sourceApp.trim() ? item.sourceApp.trim() : null,
           nowIso,
         ),
@@ -495,11 +493,16 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
                   ? payload.name.trim()
                   : "Food Entry";
               const fiber = isFiniteNumber(payload.fiberGrams) ? payload.fiberGrams : 0;
+              const sodiumMg = isFiniteNumber(payload.sodiumMg) ? payload.sodiumMg : null;
+              const saturatedFatGrams = isFiniteNumber(payload.saturatedFatGrams)
+                ? payload.saturatedFatGrams
+                : null;
+              const sugarGrams = isFiniteNumber(payload.sugarGrams) ? payload.sugarGrams : null;
               statements.push(
                 env.DB.prepare(
                   `INSERT INTO nutrition_entries
-                    (user_id, id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, source_app, deleted, updated_at)
-                   VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'macro-sync-pending', 0, ?)
+                    (user_id, id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg, saturated_fat_g, sugar_g, source_app, deleted, updated_at)
+                   VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'macro-sync-pending', 0, ?)
                    ON CONFLICT(user_id, id) DO NOTHING`,
                 ).bind(
                   userId,
@@ -515,6 +518,9 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
                   payload.carbsGrams,
                   payload.fatGrams,
                   fiber,
+                  sodiumMg,
+                  saturatedFatGrams,
+                  sugarGrams,
                   nowIso,
                 ),
               );
@@ -585,6 +591,11 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
                     ? payload.name.trim()
                     : "Food Entry";
                 const fiber = isFiniteNumber(payload.fiberGrams) ? payload.fiberGrams : 0;
+                const sodiumMg = isFiniteNumber(payload.sodiumMg) ? payload.sodiumMg : null;
+                const saturatedFatGrams = isFiniteNumber(payload.saturatedFatGrams)
+                  ? payload.saturatedFatGrams
+                  : null;
+                const sugarGrams = isFiniteNumber(payload.sugarGrams) ? payload.sugarGrams : null;
                 const endTime =
                   typeof payload.endTime === "string" && payload.endTime.trim()
                     ? payload.endTime.trim()
@@ -592,8 +603,8 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
                 statements.push(
                   env.DB.prepare(
                     `INSERT INTO nutrition_entries
-                      (user_id, id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, source_app, deleted, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'macro-sync-pending', 0, ?)
+                      (user_id, id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg, saturated_fat_g, sugar_g, source_app, deleted, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'macro-sync-pending', 0, ?)
                      ON CONFLICT(user_id, id) DO NOTHING`,
                   ).bind(
                     userId,
@@ -610,6 +621,9 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
                     payload.carbsGrams,
                     payload.fatGrams,
                     fiber,
+                    sodiumMg,
+                    saturatedFatGrams,
+                    sugarGrams,
                     nowIso,
                   ),
                 );
@@ -659,65 +673,67 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
   const todayDate = formatDateInTimezone(new Date(), timezone);
   const dayOfWeek = getDayOfWeekMon0(todayDate);
 
-  const [metaRows, todayAgg, pendingRows, targetRow, latestExp, latestWeight] = await Promise.all([
-    env.DB.prepare(
-      "SELECT key, value FROM sync_meta WHERE user_id = ? AND key IN ('last_hc_sync_at', 'last_xlsx_import_at')",
-    )
-      .bind(userId)
-      .all<{
-        key: string;
-        value: string;
-      }>(),
-    env.DB.prepare(
-      `SELECT
-        COALESCE(SUM(calories), 0) AS calories,
-        COALESCE(SUM(protein_g), 0) AS protein_g,
-        COALESCE(SUM(carbs_g), 0) AS carbs_g,
-        COALESCE(SUM(fat_g), 0) AS fat_g
-       FROM nutrition_entries
-       WHERE user_id = ? AND date = ? AND deleted = 0`,
-    )
-      .bind(userId, todayDate)
-      .first<{ calories: number; protein_g: number; carbs_g: number; fat_g: number }>(),
-    env.DB.prepare(
-      `SELECT kind, payload_json, hc_record_id
-       FROM pending_writes
-       WHERE user_id = ?
-         AND status = 'pending'
-         AND (
-           hc_record_id IS NULL
-           OR (kind = 'nutrition' AND hc_record_id NOT IN (SELECT id FROM nutrition_entries WHERE user_id = ? AND deleted = 0))
-           OR (kind = 'weight' AND hc_record_id NOT IN (SELECT id FROM weight_entries WHERE user_id = ? AND deleted = 0))
-         )`,
-    )
-      .bind(userId, userId, userId)
-      .all<{
-        kind: string;
-        payload_json: string;
-        hc_record_id: string | null;
-      }>(),
-    env.DB.prepare("SELECT * FROM daily_targets WHERE user_id = ? AND day_of_week = ?")
-      .bind(userId, dayOfWeek)
-      .first<DailyTargetRow>(),
-    env.DB.prepare(
-      `SELECT expenditure_kcal, trend_weight_kg
-       FROM expenditure_history
-       WHERE user_id = ? AND (expenditure_kcal IS NOT NULL OR trend_weight_kg IS NOT NULL)
-       ORDER BY date DESC
-       LIMIT 1`,
-    )
-      .bind(userId)
-      .first<Pick<ExpenditureRow, "expenditure_kcal" | "trend_weight_kg">>(),
-    env.DB.prepare(
-      `SELECT weight_kg
-       FROM weight_entries
-       WHERE user_id = ? AND deleted = 0
-       ORDER BY date DESC, recorded_at DESC
-       LIMIT 1`,
-    )
-      .bind(userId)
-      .first<Pick<WeightEntryRow, "weight_kg">>(),
-  ]);
+  const [metaRows, todayAgg, pendingRows, targetRow, latestExp, latestWeight, syncQueue] =
+    await Promise.all([
+      env.DB.prepare(
+        "SELECT key, value FROM sync_meta WHERE user_id = ? AND key IN ('last_hc_sync_at', 'last_xlsx_import_at')",
+      )
+        .bind(userId)
+        .all<{
+          key: string;
+          value: string;
+        }>(),
+      env.DB.prepare(
+        `SELECT
+          COALESCE(SUM(calories), 0) AS calories,
+          COALESCE(SUM(protein_g), 0) AS protein_g,
+          COALESCE(SUM(carbs_g), 0) AS carbs_g,
+          COALESCE(SUM(fat_g), 0) AS fat_g
+         FROM nutrition_entries
+         WHERE user_id = ? AND date = ? AND deleted = 0`,
+      )
+        .bind(userId, todayDate)
+        .first<{ calories: number; protein_g: number; carbs_g: number; fat_g: number }>(),
+      env.DB.prepare(
+        `SELECT kind, payload_json, hc_record_id
+         FROM pending_writes
+         WHERE user_id = ?
+           AND status = 'pending'
+           AND (
+             hc_record_id IS NULL
+             OR (kind = 'nutrition' AND hc_record_id NOT IN (SELECT id FROM nutrition_entries WHERE user_id = ? AND deleted = 0))
+             OR (kind = 'weight' AND hc_record_id NOT IN (SELECT id FROM weight_entries WHERE user_id = ? AND deleted = 0))
+           )`,
+      )
+        .bind(userId, userId, userId)
+        .all<{
+          kind: string;
+          payload_json: string;
+          hc_record_id: string | null;
+        }>(),
+      env.DB.prepare("SELECT * FROM daily_targets WHERE user_id = ? AND day_of_week = ?")
+        .bind(userId, dayOfWeek)
+        .first<DailyTargetRow>(),
+      env.DB.prepare(
+        `SELECT expenditure_kcal, trend_weight_kg
+         FROM expenditure_history
+         WHERE user_id = ? AND (expenditure_kcal IS NOT NULL OR trend_weight_kg IS NOT NULL)
+         ORDER BY date DESC
+         LIMIT 1`,
+      )
+        .bind(userId)
+        .first<Pick<ExpenditureRow, "expenditure_kcal" | "trend_weight_kg">>(),
+      env.DB.prepare(
+        `SELECT weight_kg
+         FROM weight_entries
+         WHERE user_id = ? AND deleted = 0
+         ORDER BY date DESC, recorded_at DESC
+         LIMIT 1`,
+      )
+        .bind(userId)
+        .first<Pick<WeightEntryRow, "weight_kg">>(),
+      getSyncQueueStatus(env, userId),
+    ]);
 
   const metaMap = new Map<string, string>();
   for (const r of metaRows.results ?? []) {
@@ -790,7 +806,64 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
     todayTargetCarbsGrams: target?.carbsGrams ?? null,
     todayTargetFatGrams: target?.fatGrams ?? null,
     pendingWriteCount: pendingList.length,
+    syncQueue,
     latestExpenditureKcal: expenditureKcal,
     latestTrendWeightKg: latestExp?.trend_weight_kg ?? null,
+  });
+}
+
+export async function handleRetryFailedSync(request: Request, env: Env): Promise<Response> {
+  if (request.method === "OPTIONS") return corsPreflight();
+  if (request.method !== "POST") return jsonResponse({ ok: false, error: "POST required." }, 405);
+
+  const authRes = await verifyDeviceBearer(request, env);
+  if (!authRes.ok) return authRes.response;
+  const { userId } = authRes.auth;
+
+  const nowIso = new Date().toISOString();
+  const res = await env.DB.prepare(
+    `UPDATE pending_writes
+     SET status = 'pending', error = NULL, updated_at = ?
+     WHERE user_id = ? AND status = 'failed'`,
+  )
+    .bind(nowIso, userId)
+    .run();
+
+  const retriedCount = Number(res.meta?.changes ?? 0);
+  logInfo("sync_retry_failed", { userId, retriedCount });
+  return jsonResponse({ ok: true, retriedCount });
+}
+
+export async function handleGetSavedMeals(request: Request, env: Env): Promise<Response> {
+  if (request.method === "OPTIONS") return corsPreflight();
+  if (request.method !== "GET") return jsonResponse({ ok: false, error: "GET required." }, 405);
+
+  const authRes = await verifyDeviceBearer(request, env);
+  if (!authRes.ok) return authRes.response;
+  const { userId } = authRes.auth;
+
+  const url = new URL(request.url);
+  const rawQuery = (url.searchParams.get("query") ?? url.searchParams.get("q") ?? "").trim().toLowerCase();
+
+  const rowsRes = await env.DB.prepare(
+    `SELECT * FROM saved_meals
+     WHERE user_id = ?
+     ORDER BY updated_at DESC`,
+  )
+    .bind(userId)
+    .all<SavedMealRow>();
+
+  let rows = rowsRes.results ?? [];
+  if (rawQuery) {
+    rows = rows.filter(
+      (r) =>
+        r.name.toLowerCase().includes(rawQuery) ||
+        (r.notes !== null && r.notes.toLowerCase().includes(rawQuery)),
+    );
+  }
+
+  return jsonResponse({
+    ok: true,
+    meals: rows.map(formatSavedMeal),
   });
 }

@@ -13,6 +13,7 @@ import com.omarissa.macrosync.health.HealthConnectMappers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
@@ -303,5 +304,61 @@ class HealthConnectMappersTest {
         assertEquals("Yesterday", HealthConnectMappers.formatDayStepperLabel(-1, today))
         assertEquals("Mon, Nov 30", HealthConnectMappers.formatDayStepperLabel(-2, today))
         assertEquals("Thu, Nov 26", HealthConnectMappers.formatDayStepperLabel(-6, today))
+    }
+
+    @Test
+    fun pendingNutritionToRecord_mapsOptionalLabelMicrosAndRoundTrips() {
+        val payload = PendingNutritionPayload(
+            name = "Turkey Sandwich",
+            mealType = "lunch",
+            calories = 540.0,
+            proteinGrams = 38.0,
+            carbsGrams = 48.0,
+            fatGrams = 18.0,
+            fiberGrams = 5.0,
+            sodiumMg = 890.0,
+            saturatedFatGrams = 4.5,
+            sugarGrams = 6.0,
+            startTime = "2026-12-02T20:00:00Z",
+            endTime = "2026-12-02T20:15:00Z"
+        )
+
+        val record = HealthConnectMappers.pendingNutritionToRecord(
+            payload = payload,
+            clientRecordId = "macrosync-nutrition-micros",
+            zoneId = ZoneId.of("UTC")
+        )
+
+        assertNotNull(record.sodium)
+        assertEquals(890.0, record.sodium!!.inMilligrams, 0.001)
+        assertNotNull(record.saturatedFat)
+        assertEquals(4.5, record.saturatedFat!!.inGrams, 0.001)
+        assertNotNull(record.sugar)
+        assertEquals(6.0, record.sugar!!.inGrams, 0.001)
+
+        val dto = HealthConnectMappers.nutritionRecordToDto(record, ZoneId.of("UTC"))
+        assertEquals(890.0, dto.sodiumMg!!, 0.001)
+        assertEquals(4.5, dto.saturatedFatGrams!!, 0.001)
+        assertEquals(6.0, dto.sugarGrams!!, 0.001)
+
+        val entries = HealthConnectMappers.nutritionRecordsToTodayEntries(
+            records = listOf(record),
+            todayDate = "2026-12-02",
+            zoneId = ZoneId.of("UTC")
+        )
+        assertEquals(1, entries.size)
+        assertEquals(5.0, entries[0].fiberGrams, 0.001)
+        assertEquals(890.0, entries[0].sodiumMg!!, 0.001)
+        assertEquals(4.5, entries[0].saturatedFatGrams!!, 0.001)
+        assertEquals(6.0, entries[0].sugarGrams!!, 0.001)
+        assertEquals(Instant.parse("2026-12-02T20:15:00Z").toEpochMilli(), entries[0].endTimeEpochMs)
+
+        val zeroMicrosRecord = HealthConnectMappers.pendingNutritionToRecord(
+            payload = payload.copy(sodiumMg = 0.0, saturatedFatGrams = null, sugarGrams = -1.0),
+            zoneId = ZoneId.of("UTC")
+        )
+        assertNull(zeroMicrosRecord.sodium)
+        assertNull(zeroMicrosRecord.saturatedFat)
+        assertNull(zeroMicrosRecord.sugar)
     }
 }

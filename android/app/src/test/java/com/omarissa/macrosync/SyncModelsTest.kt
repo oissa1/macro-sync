@@ -467,4 +467,111 @@ class SyncModelsTest {
         val dto = AppJson.decodeFromString<com.omarissa.macrosync.data.PendingWriteDto>(raw)
         FlexibleParsers.parsePendingUpdateNutrition(dto.payload)
     }
+
+    @Test
+    fun statusSummary_parsesSyncQueueWithFailedWrites() {
+        val raw = """
+            {
+              "ok": true,
+              "todayDate": "2026-12-02",
+              "syncQueue": {
+                "pendingCount": 2,
+                "oldestPendingAt": "2026-12-02T17:10:00Z",
+                "failedCount": 1,
+                "failedWrites": [
+                  {
+                    "id": "pw-fail-1",
+                    "kind": "nutrition",
+                    "name": "Turkey Wrap",
+                    "error": "Health Connect insert denied",
+                    "updatedAt": "2026-12-02T17:15:00Z"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val status = FlexibleParsers.parseStatusSummary(raw)
+        assertTrue(status.ok)
+        assertEquals(2, status.pendingWritesCount)
+        assertEquals(2, status.syncQueue.pendingCount)
+        assertEquals("2026-12-02T17:10:00Z", status.syncQueue.oldestPendingAt)
+        assertEquals(1, status.syncQueue.failedCount)
+        assertEquals(1, status.syncQueue.failedWrites.size)
+        val failed = status.syncQueue.failedWrites.first()
+        assertEquals("pw-fail-1", failed.id)
+        assertEquals("nutrition", failed.kind)
+        assertEquals("Turkey Wrap", failed.name)
+        assertEquals("Health Connect insert denied", failed.error)
+        assertEquals("2026-12-02T17:15:00Z", failed.updatedAt)
+    }
+
+    @Test
+    fun importResult_parsesSavedMealsImported() {
+        val raw = """
+            {
+              "ok": true,
+              "targetsUpdated": 30,
+              "expenditureRows": 30,
+              "weightRows": 25,
+              "savedMealsImported": 14
+            }
+        """.trimIndent()
+
+        val result = FlexibleParsers.parseImportResult(raw, "MacroFactor.xlsx")
+        assertTrue(result.ok)
+        assertEquals(30, result.targetsCount)
+        assertEquals(14, result.savedMealsImported)
+    }
+
+    @Test
+    fun parseSavedMeals_parsesWrappedResponseAndMicros() {
+        val raw = """
+            {
+              "ok": true,
+              "meals": [
+                {
+                  "id": "sm-1",
+                  "name": "Post-Workout Shake",
+                  "servingLabel": "1 scoop + milk",
+                  "calories": 280.0,
+                  "proteinGrams": 42.0,
+                  "carbsGrams": 18.0,
+                  "fatGrams": 4.5,
+                  "fiberGrams": 2.0,
+                  "sodiumMg": 310.0,
+                  "saturatedFatGrams": 1.5,
+                  "sugarGrams": 9.0,
+                  "source": "gemini",
+                  "notes": "Blend with ice"
+                },
+                {
+                  "id": "sm-2",
+                  "name": "Overnight Oats",
+                  "calories": 420.0,
+                  "protein_grams": 32.0,
+                  "carbs_grams": 54.0,
+                  "fat_grams": 8.0
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val meals = FlexibleParsers.parseSavedMeals(raw)
+        assertEquals(2, meals.size)
+        assertEquals("sm-1", meals[0].id)
+        assertEquals("Post-Workout Shake", meals[0].name)
+        assertEquals("1 scoop + milk", meals[0].servingLabel)
+        assertEquals(280.0, meals[0].calories, 0.001)
+        assertEquals(42.0, meals[0].proteinGrams, 0.001)
+        assertEquals(310.0, meals[0].sodiumMg!!, 0.001)
+        assertEquals(1.5, meals[0].saturatedFatGrams!!, 0.001)
+        assertEquals(9.0, meals[0].sugarGrams!!, 0.001)
+        assertEquals("gemini", meals[0].source)
+        assertEquals("Blend with ice", meals[0].notes)
+
+        assertEquals("sm-2", meals[1].id)
+        assertEquals(32.0, meals[1].proteinGrams, 0.001)
+        assertNull(meals[1].sodiumMg)
+    }
 }

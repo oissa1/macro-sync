@@ -17,7 +17,13 @@ import {
   handleRevokeToken,
   handleTokenEndpoint,
 } from "./oauth";
-import { handleApiStatus, handleHealthConnectSync, handleSyncAck } from "./sync";
+import {
+  handleApiStatus,
+  handleGetSavedMeals,
+  handleHealthConnectSync,
+  handleRetryFailedSync,
+  handleSyncAck,
+} from "./sync";
 
 function htmlPage(title: string, body: string): Response {
   return new Response(
@@ -113,6 +119,12 @@ const handler: ExportedHandler<Env> = {
       }
       if (path === "/api/sync/ack") {
         return await handleSyncAck(request, env);
+      }
+      if (path === "/api/sync/retry-failed") {
+        return await handleRetryFailedSync(request, env);
+      }
+      if (path === "/api/saved-meals") {
+        return await handleGetSavedMeals(request, env);
       }
       if (path === "/api/import/macrofactor-xlsx") {
         return await handleMacroFactorImport(request, env);

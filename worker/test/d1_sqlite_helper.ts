@@ -57,7 +57,11 @@ class SqlitePreparedStatement {
 
 export function createTestD1(): D1Database {
   const db = new DatabaseSync(":memory:");
-  for (const file of ["0001_init.sql", "0002_multi_user_google_auth.sql"]) {
+  for (const file of [
+    "0001_init.sql",
+    "0002_multi_user_google_auth.sql",
+    "0003_saved_meals_and_micros.sql",
+  ]) {
     const migrationSql = readFileSync(
       resolve(__dirname, "../migrations", file),
       "utf-8",

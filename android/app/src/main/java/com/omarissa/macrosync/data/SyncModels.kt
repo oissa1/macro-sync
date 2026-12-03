@@ -2,6 +2,7 @@ package com.omarissa.macrosync.data
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -43,6 +44,9 @@ data class NutritionItemDto(
     val carbsGrams: Double = 0.0,
     val fatGrams: Double = 0.0,
     val fiberGrams: Double = 0.0,
+    val sodiumMg: Double? = null,
+    val saturatedFatGrams: Double? = null,
+    val sugarGrams: Double? = null,
     val sourceApp: String? = null
 )
 
@@ -81,6 +85,9 @@ data class PendingNutritionPayload(
     val carbsGrams: Double = 0.0,
     val fatGrams: Double = 0.0,
     val fiberGrams: Double = 0.0,
+    val sodiumMg: Double? = null,
+    val saturatedFatGrams: Double? = null,
+    val sugarGrams: Double? = null,
     val startTime: String? = null,
     val endTime: String? = null,
     val date: String? = null
@@ -108,6 +115,9 @@ data class PendingUpdateNutritionPayload(
     val carbsGrams: Double = 0.0,
     val fatGrams: Double = 0.0,
     val fiberGrams: Double = 0.0,
+    val sodiumMg: Double? = null,
+    val saturatedFatGrams: Double? = null,
+    val sugarGrams: Double? = null,
     val startTime: String? = null,
     val endTime: String? = null,
     val date: String? = null
@@ -131,6 +141,30 @@ data class SyncAckResponse(
     val ok: Boolean = true,
     val acknowledged: Int = 0,
     val error: String? = null
+)
+
+@Serializable
+data class RetryFailedWritesResponse(
+    val ok: Boolean = true,
+    val retriedCount: Int = 0,
+    val error: String? = null
+)
+
+@Serializable
+data class SavedMealDto(
+    val id: String,
+    val name: String,
+    val servingLabel: String? = null,
+    val calories: Double = 0.0,
+    val proteinGrams: Double = 0.0,
+    val carbsGrams: Double = 0.0,
+    val fatGrams: Double = 0.0,
+    val fiberGrams: Double = 0.0,
+    val sodiumMg: Double? = null,
+    val saturatedFatGrams: Double? = null,
+    val sugarGrams: Double? = null,
+    val source: String? = null,
+    val notes: String? = null
 )
 
 @Serializable
@@ -163,6 +197,21 @@ data class MacroTotals(
     val fiberGrams: Double? = null
 )
 
+data class FailedWriteSummary(
+    val id: String,
+    val kind: String,
+    val name: String? = null,
+    val error: String? = null,
+    val updatedAt: String? = null
+)
+
+data class SyncQueueSummary(
+    val pendingCount: Int = 0,
+    val oldestPendingAt: String? = null,
+    val failedCount: Int = 0,
+    val failedWrites: List<FailedWriteSummary> = emptyList()
+)
+
 data class StatusSummary(
     val ok: Boolean = true,
     val date: String? = null,
@@ -172,6 +221,7 @@ data class StatusSummary(
     val expenditureDate: String? = null,
     val latestWeightKg: Double? = null,
     val pendingWritesCount: Int = 0,
+    val syncQueue: SyncQueueSummary = SyncQueueSummary(),
     val lastSyncAt: String? = null,
     val user: MobileAuthUser? = null
 )
@@ -183,6 +233,7 @@ data class MacroFactorImportResult(
     val expenditureCount: Int = 0,
     val weightsCount: Int = 0,
     val nutritionCount: Int = 0,
+    val savedMealsImported: Int = 0,
     val message: String? = null,
     val error: String? = null
 )
@@ -193,10 +244,15 @@ data class TodayFoodEntry(
     val mealType: String,
     val timeLabel: String,
     val startTimeEpochMs: Long,
+    val endTimeEpochMs: Long = startTimeEpochMs + 60_000L,
     val calories: Double,
     val proteinGrams: Double,
     val carbsGrams: Double,
     val fatGrams: Double,
+    val fiberGrams: Double = 0.0,
+    val sodiumMg: Double? = null,
+    val saturatedFatGrams: Double? = null,
+    val sugarGrams: Double? = null,
     val sourceApp: String,
     val canDelete: Boolean = sourceApp == MACROSYNC_PACKAGE
 ) {
@@ -231,6 +287,9 @@ object FlexibleParsers {
             carbsGrams = obj.firstDouble("carbsGrams", "carbs_grams", "carbs", "carbsG") ?: 0.0,
             fatGrams = obj.firstDouble("fatGrams", "fat_grams", "fat", "fatG") ?: 0.0,
             fiberGrams = obj.firstDouble("fiberGrams", "fiber_grams", "fiber", "fiberG") ?: 0.0,
+            sodiumMg = obj.firstDouble("sodiumMg", "sodium_mg", "sodium"),
+            saturatedFatGrams = obj.firstDouble("saturatedFatGrams", "saturated_fat_grams", "saturatedFat", "saturated_fat"),
+            sugarGrams = obj.firstDouble("sugarGrams", "sugar_grams", "sugar", "sugars"),
             startTime = obj.firstString("startTime", "start_time", "loggedAt", "logged_at", "time"),
             endTime = obj.firstString("endTime", "end_time"),
             date = obj.firstString("date")
@@ -269,6 +328,9 @@ object FlexibleParsers {
             carbsGrams = nutrition.carbsGrams,
             fatGrams = nutrition.fatGrams,
             fiberGrams = nutrition.fiberGrams,
+            sodiumMg = nutrition.sodiumMg,
+            saturatedFatGrams = nutrition.saturatedFatGrams,
+            sugarGrams = nutrition.sugarGrams,
             startTime = nutrition.startTime,
             endTime = nutrition.endTime,
             date = nutrition.date
@@ -337,16 +399,39 @@ object FlexibleParsers {
         val latestWeightKg = root.firstDouble("latestTrendWeightKg", "latestWeightKg", "weightKg")
             ?: weightObj?.firstDouble("weightKg", "weight_kg", "scaleWeightKg", "trendWeightKg")
 
-        val pendingWritesCount = root.firstInt(
-            "pendingWriteCount",
-            "pending_write_count",
-            "pendingWrites",
-            "pendingWritesCount",
-            "pending_writes",
-            "pending_writes_count"
-        )
-            ?: (root["pendingWrites"]?.let { if (it is kotlinx.serialization.json.JsonArray) it.size else null })
+        val syncQueueObj = root["syncQueue"] as? JsonObject
+        val failedWritesList = (syncQueueObj?.get("failedWrites") as? JsonArray)?.mapNotNull { elem ->
+            val item = elem as? JsonObject ?: return@mapNotNull null
+            val id = item.firstString("id") ?: return@mapNotNull null
+            FailedWriteSummary(
+                id = id,
+                kind = item.firstString("kind") ?: "unknown",
+                name = item.firstString("name"),
+                error = item.firstString("error"),
+                updatedAt = item.firstString("updatedAt", "updated_at")
+            )
+        }.orEmpty()
+        val syncQueuePending = syncQueueObj?.firstInt("pendingCount", "pending_count")
+        val syncQueueFailed = syncQueueObj?.firstInt("failedCount", "failed_count") ?: failedWritesList.size
+
+        val pendingWritesCount = syncQueuePending
+            ?: root.firstInt(
+                "pendingWriteCount",
+                "pending_write_count",
+                "pendingWrites",
+                "pendingWritesCount",
+                "pending_writes",
+                "pending_writes_count"
+            )
+            ?: (root["pendingWrites"]?.let { if (it is JsonArray) it.size else null })
             ?: 0
+
+        val syncQueue = SyncQueueSummary(
+            pendingCount = syncQueuePending ?: pendingWritesCount,
+            oldestPendingAt = syncQueueObj?.firstString("oldestPendingAt", "oldest_pending_at"),
+            failedCount = syncQueueFailed,
+            failedWrites = failedWritesList
+        )
 
         val userObj = root["user"] as? JsonObject
         val user = userObj?.firstString("email")?.let { email ->
@@ -368,6 +453,7 @@ object FlexibleParsers {
             expenditureDate = expenditureDate,
             latestWeightKg = latestWeightKg,
             pendingWritesCount = pendingWritesCount,
+            syncQueue = syncQueue,
             lastSyncAt = root.firstString("lastSyncAt", "last_sync_at", "syncedAt")
                 ?: (root["lastSync"] as? JsonObject)?.firstString("syncedAt", "synced_at", "lastSyncAt"),
             user = user
@@ -385,9 +471,45 @@ object FlexibleParsers {
             expenditureCount = importedObj.firstInt("expenditure", "importedExpenditure", "expenditureImported", "expenditureRows") ?: 0,
             weightsCount = importedObj.firstInt("weights", "weight", "importedWeights", "weightsImported", "weightRows") ?: 0,
             nutritionCount = importedObj.firstInt("nutrition", "importedNutrition", "nutritionImported", "nutritionRows") ?: 0,
+            savedMealsImported = importedObj.firstInt("savedMealsImported", "saved_meals_imported", "savedMeals", "saved_meals") ?: 0,
             message = root.firstString("message"),
             error = root.firstString("error")
         )
+    }
+
+    fun parseSavedMeals(jsonText: String): List<SavedMealDto> {
+        val element = AppJson.parseToJsonElement(jsonText)
+        val array = when (element) {
+            is JsonArray -> element
+            is JsonObject -> {
+                (element["meals"] as? JsonArray)
+                    ?: (element["savedMeals"] as? JsonArray)
+                    ?: (element["saved_meals"] as? JsonArray)
+                    ?: (element["items"] as? JsonArray)
+                    ?: return emptyList()
+            }
+            else -> return emptyList()
+        }
+        return array.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val id = obj.firstString("id") ?: return@mapNotNull null
+            val name = obj.firstString("name") ?: return@mapNotNull null
+            SavedMealDto(
+                id = id,
+                name = name,
+                servingLabel = obj.firstString("servingLabel", "serving_label"),
+                calories = obj.firstDouble("calories", "kcal") ?: 0.0,
+                proteinGrams = obj.firstDouble("proteinGrams", "protein_grams", "protein") ?: 0.0,
+                carbsGrams = obj.firstDouble("carbsGrams", "carbs_grams", "carbs") ?: 0.0,
+                fatGrams = obj.firstDouble("fatGrams", "fat_grams", "fat") ?: 0.0,
+                fiberGrams = obj.firstDouble("fiberGrams", "fiber_grams", "fiber") ?: 0.0,
+                sodiumMg = obj.firstDouble("sodiumMg", "sodium_mg", "sodium"),
+                saturatedFatGrams = obj.firstDouble("saturatedFatGrams", "saturated_fat_grams", "saturatedFat", "saturated_fat"),
+                sugarGrams = obj.firstDouble("sugarGrams", "sugar_grams", "sugar", "sugars"),
+                source = obj.firstString("source"),
+                notes = obj.firstString("notes")
+            )
+        }
     }
 
     private fun JsonObject.toMacroTotals(): MacroTotals {

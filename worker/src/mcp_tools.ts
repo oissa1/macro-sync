@@ -1,3 +1,4 @@
+import { formatSavedMeal, getSyncQueueStatus } from "./db";
 import { logInfo } from "./log";
 import {
   addDays,
@@ -17,6 +18,7 @@ import type {
   PendingUpdateNutritionPayload,
   PendingWeightPayload,
   PendingWriteRow,
+  SavedMealRow,
   WeightEntryRow,
 } from "./types";
 
@@ -170,6 +172,9 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         carbsGrams: { type: "number", minimum: 0, maximum: 5000, description: "Carbohydrates in grams." },
         fatGrams: { type: "number", minimum: 0, maximum: 2000, description: "Fat in grams." },
         fiberGrams: { type: "number", minimum: 0, maximum: 500, description: "Optional fiber in grams." },
+        sodiumMg: { type: "number", minimum: 0, maximum: 50000, description: "Optional sodium in milligrams." },
+        saturatedFatGrams: { type: "number", minimum: 0, maximum: 1000, description: "Optional saturated fat in grams." },
+        sugarGrams: { type: "number", minimum: 0, maximum: 2000, description: "Optional total sugars in grams." },
         mealType: {
           type: "string",
           enum: ["breakfast", "lunch", "dinner", "snack", "unknown"],
@@ -227,6 +232,9 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         carbsGrams: { type: "number", minimum: 0, maximum: 5000, description: "Updated carbohydrates in grams." },
         fatGrams: { type: "number", minimum: 0, maximum: 2000, description: "Updated fat in grams." },
         fiberGrams: { type: "number", minimum: 0, maximum: 500, description: "Updated fiber in grams." },
+        sodiumMg: { type: "number", minimum: 0, maximum: 50000, description: "Updated sodium in milligrams." },
+        saturatedFatGrams: { type: "number", minimum: 0, maximum: 1000, description: "Updated saturated fat in grams." },
+        sugarGrams: { type: "number", minimum: 0, maximum: 2000, description: "Updated total sugars in grams." },
         mealType: {
           type: "string",
           enum: ["breakfast", "lunch", "dinner", "snack", "unknown"],
@@ -275,6 +283,109 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         goalRateKgPerWeek: { type: "number", minimum: -5, maximum: 5 },
         targetWeightKg: { type: "number", exclusiveMinimum: 0, maximum: 500 },
         date: { type: "string", description: "Optional date (YYYY-MM-DD) for expenditure row. Defaults to today." },
+      },
+    },
+  },
+  {
+    name: "get_saved_meals",
+    title: "Get Saved Meals",
+    description:
+      "Lists the user's saved meals, recipes, and custom foods sorted by most recently updated, optionally filtered by a case-insensitive substring query on name or notes.",
+    scope: "macros:read",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        query: {
+          type: "string",
+          maxLength: 200,
+          description: "Optional case-insensitive substring filter matched against meal name or notes.",
+        },
+      },
+    },
+  },
+  {
+    name: "save_meal",
+    title: "Save Meal",
+    description:
+      "Saves or updates a reusable meal/recipe template in the user's saved meals library. If id is omitted and a meal with the same case-insensitive name already exists, updates it in place.",
+    scope: "macros:write",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["name", "calories", "proteinGrams", "carbsGrams", "fatGrams"],
+      properties: {
+        id: { type: "string", minLength: 1, maxLength: 200, description: "Optional ID to update an existing saved meal." },
+        name: { type: "string", minLength: 1, maxLength: 200, description: "Name of the saved meal." },
+        servingLabel: { type: "string", maxLength: 120, description: "Optional serving description (e.g. '1 bowl', '1 serving')." },
+        calories: { type: "number", minimum: 0, maximum: 20000, description: "Calories (kcal) per serving." },
+        proteinGrams: { type: "number", minimum: 0, maximum: 2000, description: "Protein in grams per serving." },
+        carbsGrams: { type: "number", minimum: 0, maximum: 5000, description: "Carbohydrates in grams per serving." },
+        fatGrams: { type: "number", minimum: 0, maximum: 2000, description: "Fat in grams per serving." },
+        fiberGrams: { type: "number", minimum: 0, maximum: 500, description: "Optional fiber in grams per serving." },
+        sodiumMg: { type: "number", minimum: 0, maximum: 50000, description: "Optional sodium in milligrams per serving." },
+        saturatedFatGrams: { type: "number", minimum: 0, maximum: 1000, description: "Optional saturated fat in grams per serving." },
+        sugarGrams: { type: "number", minimum: 0, maximum: 2000, description: "Optional total sugars in grams per serving." },
+        notes: { type: "string", maxLength: 1000, description: "Optional notes or ingredients." },
+      },
+    },
+  },
+  {
+    name: "delete_saved_meal",
+    title: "Delete Saved Meal",
+    description: "Deletes a saved meal by id or case-insensitive name.",
+    scope: "macros:write",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", minLength: 1, maxLength: 200, description: "Saved meal ID." },
+        name: { type: "string", minLength: 1, maxLength: 200, description: "Saved meal name (case-insensitive)." },
+      },
+    },
+  },
+  {
+    name: "log_saved_meal",
+    title: "Log Saved Meal",
+    description:
+      "Looks up a saved meal by id or case-insensitive exact/substring name, scales all macros and micronutrients by servings (default 1), and queues a Health Connect nutrition write.",
+    scope: "macros:write",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", minLength: 1, maxLength: 200, description: "Saved meal ID." },
+        name: { type: "string", minLength: 1, maxLength: 200, description: "Saved meal name (case-insensitive exact or substring match)." },
+        servings: { type: "number", exclusiveMinimum: 0, maximum: 20, description: "Number of servings to log (default 1, max 20)." },
+        mealType: {
+          type: "string",
+          enum: ["breakfast", "lunch", "dinner", "snack", "unknown"],
+          description: "Optional meal category.",
+        },
+        date: { type: "string", description: "Optional date (YYYY-MM-DD). Defaults to today." },
+        time: { type: "string", description: "Optional time (HH:MM or HH:MM:SS)." },
+      },
+    },
+  },
+  {
+    name: "get_weekly_adherence",
+    title: "Get Weekly Adherence",
+    description:
+      "Computes a 7-day Monday-Sunday adherence rollup (daily intake vs targets and expenditure, plus weekly totals and averages across logged days).",
+    scope: "macros:read",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        weekStartDate: {
+          type: "string",
+          description: "Optional Monday start date in YYYY-MM-DD format. Defaults to Monday of the current week in the user's timezone.",
+        },
       },
     },
   },
@@ -421,14 +532,14 @@ async function getPendingNutritionForDate(
 
 async function buildDaySummary(
   db: D1Database,
-  _env: Env,
+  env: Env,
   userId: string,
   dateStr: string,
   timezone: string,
 ) {
   const dow = getDayOfWeekMon0(dateStr);
 
-  const [syncedMealsRes, pendingMeals, targetRow, latestExp, latestWeight, metaRows] =
+  const [syncedMealsRes, pendingMeals, targetRow, latestExp, latestWeight, metaRows, syncQueue] =
     await Promise.all([
       db
         .prepare(
@@ -467,6 +578,7 @@ async function buildDaySummary(
         )
         .bind(userId)
         .all<{ key: string; value: string }>(),
+      getSyncQueueStatus(env, userId),
     ]);
 
   const syncedMeals = syncedMealsRes.results ?? [];
@@ -499,6 +611,11 @@ async function buildDaySummary(
       carbsGrams: round1(m.carbs_g),
       fatGrams: round1(m.fat_g),
       fiberGrams: round1(m.fiber_g ?? 0),
+      ...(m.sodium_mg !== null && m.sodium_mg !== undefined ? { sodiumMg: round1(m.sodium_mg) } : {}),
+      ...(m.saturated_fat_g !== null && m.saturated_fat_g !== undefined
+        ? { saturatedFatGrams: round1(m.saturated_fat_g) }
+        : {}),
+      ...(m.sugar_g !== null && m.sugar_g !== undefined ? { sugarGrams: round1(m.sugar_g) } : {}),
       sourceApp: m.source_app,
       status: "synced",
     });
@@ -520,6 +637,13 @@ async function buildDaySummary(
       carbsGrams: round1(p.payload.carbsGrams),
       fatGrams: round1(p.payload.fatGrams),
       fiberGrams: round1(p.payload.fiberGrams ?? 0),
+      ...(typeof p.payload.sodiumMg === "number" ? { sodiumMg: round1(p.payload.sodiumMg) } : {}),
+      ...(typeof p.payload.saturatedFatGrams === "number"
+        ? { saturatedFatGrams: round1(p.payload.saturatedFatGrams) }
+        : {}),
+      ...(typeof p.payload.sugarGrams === "number"
+        ? { sugarGrams: round1(p.payload.sugarGrams) }
+        : {}),
       sourceApp: "gemini-pending",
       status: "pending_sync",
     });
@@ -591,6 +715,7 @@ async function buildDaySummary(
     lastSyncAt: metaMap.get("last_hc_sync_at") ?? null,
     lastImportAt: metaMap.get("last_xlsx_import_at") ?? null,
     pendingMealCount: dedupedPendingMeals.length,
+    syncQueue,
     meals,
   };
 }
@@ -638,6 +763,15 @@ export async function dispatchTool(
           carbsGrams: round1(m.carbs_g),
           fatGrams: round1(m.fat_g),
           fiberGrams: round1(m.fiber_g ?? 0),
+          ...(m.sodium_mg !== null && m.sodium_mg !== undefined
+            ? { sodiumMg: round1(m.sodium_mg) }
+            : {}),
+          ...(m.saturated_fat_g !== null && m.saturated_fat_g !== undefined
+            ? { saturatedFatGrams: round1(m.saturated_fat_g) }
+            : {}),
+          ...(m.sugar_g !== null && m.sugar_g !== undefined
+            ? { sugarGrams: round1(m.sugar_g) }
+            : {}),
           sourceApp: m.source_app,
         })),
         pendingEntries: pending.map((p) => ({
@@ -909,6 +1043,11 @@ export async function dispatchTool(
         carbsGrams: Number(args.carbsGrams),
         fatGrams: Number(args.fatGrams),
         fiberGrams: typeof args.fiberGrams === "number" ? args.fiberGrams : 0,
+        ...(typeof args.sodiumMg === "number" ? { sodiumMg: args.sodiumMg } : {}),
+        ...(typeof args.saturatedFatGrams === "number"
+          ? { saturatedFatGrams: args.saturatedFatGrams }
+          : {}),
+        ...(typeof args.sugarGrams === "number" ? { sugarGrams: args.sugarGrams } : {}),
         ...(typeof args.mealType === "string" ? { mealType: args.mealType } : {}),
         date,
         startTime,
@@ -1037,10 +1176,13 @@ export async function dispatchTool(
         args.carbsGrams !== undefined ||
         args.fatGrams !== undefined ||
         args.fiberGrams !== undefined ||
+        args.sodiumMg !== undefined ||
+        args.saturatedFatGrams !== undefined ||
+        args.sugarGrams !== undefined ||
         args.mealType !== undefined;
       if (!hasUpdateField) {
         throw new ToolValidationError(
-          "Provide at least one field to update (name, calories, proteinGrams, carbsGrams, fatGrams, fiberGrams, or mealType).",
+          "Provide at least one field to update (name, calories, proteinGrams, carbsGrams, fatGrams, fiberGrams, sodiumMg, saturatedFatGrams, sugarGrams, or mealType).",
         );
       }
       if (args.name !== undefined && !String(args.name).trim()) {
@@ -1075,6 +1217,11 @@ export async function dispatchTool(
           ...(args.carbsGrams !== undefined ? { carbsGrams: Number(args.carbsGrams) } : {}),
           ...(args.fatGrams !== undefined ? { fatGrams: Number(args.fatGrams) } : {}),
           ...(args.fiberGrams !== undefined ? { fiberGrams: Number(args.fiberGrams) } : {}),
+          ...(args.sodiumMg !== undefined ? { sodiumMg: Number(args.sodiumMg) } : {}),
+          ...(args.saturatedFatGrams !== undefined
+            ? { saturatedFatGrams: Number(args.saturatedFatGrams) }
+            : {}),
+          ...(args.sugarGrams !== undefined ? { sugarGrams: Number(args.sugarGrams) } : {}),
           ...(args.mealType !== undefined ? { mealType: String(args.mealType) } : {}),
         };
 
@@ -1122,6 +1269,14 @@ export async function dispatchTool(
       const carbsGrams = args.carbsGrams !== undefined ? Number(args.carbsGrams) : row.carbs_g;
       const fatGrams = args.fatGrams !== undefined ? Number(args.fatGrams) : row.fat_g;
       const fiberGrams = args.fiberGrams !== undefined ? Number(args.fiberGrams) : (row.fiber_g ?? 0);
+      const sodiumMg =
+        args.sodiumMg !== undefined ? Number(args.sodiumMg) : (row.sodium_mg ?? undefined);
+      const saturatedFatGrams =
+        args.saturatedFatGrams !== undefined
+          ? Number(args.saturatedFatGrams)
+          : (row.saturated_fat_g ?? undefined);
+      const sugarGrams =
+        args.sugarGrams !== undefined ? Number(args.sugarGrams) : (row.sugar_g ?? undefined);
       const mealType = args.mealType !== undefined ? String(args.mealType) : (row.meal_type ?? undefined);
 
       const updatePayload: PendingUpdateNutritionPayload = {
@@ -1136,13 +1291,16 @@ export async function dispatchTool(
         carbsGrams,
         fatGrams,
         fiberGrams,
+        ...(sodiumMg !== undefined ? { sodiumMg } : {}),
+        ...(saturatedFatGrams !== undefined ? { saturatedFatGrams } : {}),
+        ...(sugarGrams !== undefined ? { sugarGrams } : {}),
       };
 
       const pendingUpdateId = crypto.randomUUID();
       await env.DB.batch([
         env.DB.prepare(
           `UPDATE nutrition_entries
-           SET name = ?, meal_type = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, updated_at = ?
+           SET name = ?, meal_type = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, sodium_mg = ?, saturated_fat_g = ?, sugar_g = ?, updated_at = ?
            WHERE user_id = ? AND id = ?`,
         ).bind(
           name,
@@ -1152,6 +1310,9 @@ export async function dispatchTool(
           carbsGrams,
           fatGrams,
           fiberGrams,
+          sodiumMg ?? null,
+          saturatedFatGrams ?? null,
+          sugarGrams ?? null,
           nowIso,
           userId,
           row.id,
@@ -1364,6 +1525,456 @@ export async function dispatchTool(
         targetsUpdated,
         expenditureUpdated: hasExpFields,
         date,
+      };
+    }
+
+    case "get_saved_meals": {
+      const rawQuery = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+      const rowsRes = await env.DB.prepare(
+        `SELECT * FROM saved_meals
+         WHERE user_id = ?
+         ORDER BY updated_at DESC`,
+      )
+        .bind(userId)
+        .all<SavedMealRow>();
+
+      let rows = rowsRes.results ?? [];
+      if (rawQuery) {
+        rows = rows.filter(
+          (r) =>
+            r.name.toLowerCase().includes(rawQuery) ||
+            (r.notes !== null && r.notes.toLowerCase().includes(rawQuery)),
+        );
+      }
+
+      const meals = rows.map(formatSavedMeal);
+      return {
+        count: meals.length,
+        meals,
+      };
+    }
+
+    case "save_meal": {
+      const mealName = String(args.name).trim();
+      if (!mealName) {
+        throw new ToolValidationError("name must not be empty.");
+      }
+
+      const nowIso = new Date().toISOString();
+      const explicitId = typeof args.id === "string" && args.id.trim() ? args.id.trim() : null;
+      let mealId = explicitId;
+      let existed = false;
+
+      if (mealId) {
+        const existingById = await env.DB.prepare(
+          "SELECT id FROM saved_meals WHERE user_id = ? AND id = ?",
+        )
+          .bind(userId, mealId)
+          .first<{ id: string }>();
+        existed = existingById !== null;
+      } else {
+        const existingByName = await env.DB.prepare(
+          "SELECT id FROM saved_meals WHERE user_id = ? AND LOWER(name) = LOWER(?) LIMIT 1",
+        )
+          .bind(userId, mealName)
+          .first<{ id: string }>();
+        if (existingByName) {
+          mealId = existingByName.id;
+          existed = true;
+        } else {
+          mealId = crypto.randomUUID();
+        }
+      }
+
+      const servingLabel =
+        typeof args.servingLabel === "string" && args.servingLabel.trim()
+          ? args.servingLabel.trim()
+          : null;
+      const notes =
+        typeof args.notes === "string" && args.notes.trim() ? args.notes.trim() : null;
+      const calories = Number(args.calories);
+      const proteinGrams = Number(args.proteinGrams);
+      const carbsGrams = Number(args.carbsGrams);
+      const fatGrams = Number(args.fatGrams);
+      const fiberGrams = typeof args.fiberGrams === "number" ? args.fiberGrams : 0;
+      const sodiumMg = typeof args.sodiumMg === "number" ? args.sodiumMg : null;
+      const saturatedFatGrams =
+        typeof args.saturatedFatGrams === "number" ? args.saturatedFatGrams : null;
+      const sugarGrams = typeof args.sugarGrams === "number" ? args.sugarGrams : null;
+
+      await env.DB.prepare(
+        `INSERT INTO saved_meals
+          (user_id, id, name, serving_label, calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg, saturated_fat_g, sugar_g, source, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?)
+         ON CONFLICT(user_id, id) DO UPDATE SET
+          name = excluded.name,
+          serving_label = excluded.serving_label,
+          calories = excluded.calories,
+          protein_g = excluded.protein_g,
+          carbs_g = excluded.carbs_g,
+          fat_g = excluded.fat_g,
+          fiber_g = excluded.fiber_g,
+          sodium_mg = excluded.sodium_mg,
+          saturated_fat_g = excluded.saturated_fat_g,
+          sugar_g = excluded.sugar_g,
+          notes = excluded.notes,
+          updated_at = excluded.updated_at`,
+      )
+        .bind(
+          userId,
+          mealId,
+          mealName,
+          servingLabel,
+          calories,
+          proteinGrams,
+          carbsGrams,
+          fatGrams,
+          fiberGrams,
+          sodiumMg,
+          saturatedFatGrams,
+          sugarGrams,
+          notes,
+          nowIso,
+          nowIso,
+        )
+        .run();
+
+      const savedRow = await env.DB.prepare(
+        "SELECT * FROM saved_meals WHERE user_id = ? AND id = ?",
+      )
+        .bind(userId, mealId)
+        .first<SavedMealRow>();
+
+      logInfo("mcp_save_meal", { userId, id: mealId, updated: existed });
+
+      return {
+        saved: true,
+        updated: existed,
+        meal: savedRow ? formatSavedMeal(savedRow) : { id: mealId, name: mealName },
+      };
+    }
+
+    case "delete_saved_meal": {
+      const rawId = typeof args.id === "string" ? args.id.trim() : "";
+      const rawName = typeof args.name === "string" ? args.name.trim() : "";
+      if (!rawId && !rawName) {
+        throw new ToolValidationError("Either id or name is required.");
+      }
+
+      const row = rawId
+        ? await env.DB.prepare("SELECT * FROM saved_meals WHERE user_id = ? AND id = ?")
+            .bind(userId, rawId)
+            .first<SavedMealRow>()
+        : await env.DB.prepare(
+            "SELECT * FROM saved_meals WHERE user_id = ? AND LOWER(name) = LOWER(?) LIMIT 1",
+          )
+            .bind(userId, rawName)
+            .first<SavedMealRow>();
+
+      if (!row) {
+        throw new ToolValidationError("Saved meal not found.");
+      }
+
+      await env.DB.prepare("DELETE FROM saved_meals WHERE user_id = ? AND id = ?")
+        .bind(userId, row.id)
+        .run();
+
+      logInfo("mcp_delete_saved_meal", { userId, id: row.id, name: row.name });
+
+      return {
+        deleted: true,
+        id: row.id,
+        name: row.name,
+      };
+    }
+
+    case "log_saved_meal": {
+      const rawId = typeof args.id === "string" ? args.id.trim() : "";
+      const rawName = typeof args.name === "string" ? args.name.trim() : "";
+      if (!rawId && !rawName) {
+        throw new ToolValidationError("Either id or name is required.");
+      }
+
+      const servings = typeof args.servings === "number" ? args.servings : 1;
+      if (!Number.isFinite(servings) || servings <= 0 || servings > 20) {
+        throw new ToolValidationError("servings must be greater than 0 and at most 20.");
+      }
+
+      let saved: SavedMealRow | null = null;
+      if (rawId) {
+        saved = await env.DB.prepare("SELECT * FROM saved_meals WHERE user_id = ? AND id = ?")
+          .bind(userId, rawId)
+          .first<SavedMealRow>();
+      } else {
+        saved = await env.DB.prepare(
+          "SELECT * FROM saved_meals WHERE user_id = ? AND LOWER(name) = LOWER(?) LIMIT 1",
+        )
+          .bind(userId, rawName)
+          .first<SavedMealRow>();
+        if (!saved) {
+          const escapedPattern = rawName
+            .toLowerCase()
+            .replace(/\\/g, "\\\\")
+            .replace(/%/g, "\\%")
+            .replace(/_/g, "\\_");
+          saved = await env.DB.prepare(
+            `SELECT * FROM saved_meals
+             WHERE user_id = ? AND LOWER(name) LIKE ? ESCAPE '\\'
+             ORDER BY updated_at DESC
+             LIMIT 1`,
+          )
+            .bind(userId, `%${escapedPattern}%`)
+            .first<SavedMealRow>();
+        }
+      }
+
+      if (!saved) {
+        throw new ToolValidationError("Saved meal not found.");
+      }
+
+      const { date, timezone } = await resolveDateArg(env.DB, env, userId, args.date);
+      const startTime = buildRecordedIsoTimestamp(
+        date,
+        typeof args.time === "string" ? args.time : undefined,
+        timezone,
+      );
+
+      const entryName = servings === 1 ? saved.name : `${saved.name} (${servings}x)`;
+      const payload: PendingNutritionPayload = {
+        name: entryName,
+        calories: round1(saved.calories * servings),
+        proteinGrams: round1(saved.protein_g * servings),
+        carbsGrams: round1(saved.carbs_g * servings),
+        fatGrams: round1(saved.fat_g * servings),
+        fiberGrams: round1((saved.fiber_g ?? 0) * servings),
+        ...(saved.sodium_mg !== null && saved.sodium_mg !== undefined
+          ? { sodiumMg: round1(saved.sodium_mg * servings) }
+          : {}),
+        ...(saved.saturated_fat_g !== null && saved.saturated_fat_g !== undefined
+          ? { saturatedFatGrams: round1(saved.saturated_fat_g * servings) }
+          : {}),
+        ...(saved.sugar_g !== null && saved.sugar_g !== undefined
+          ? { sugarGrams: round1(saved.sugar_g * servings) }
+          : {}),
+        ...(typeof args.mealType === "string" ? { mealType: args.mealType } : {}),
+        date,
+        startTime,
+      };
+
+      const id = crypto.randomUUID();
+      const nowIso = new Date().toISOString();
+
+      await env.DB.prepare(
+        `INSERT INTO pending_writes (id, user_id, kind, payload_json, status, hc_record_id, error, created_at, updated_at)
+         VALUES (?, ?, 'nutrition', ?, 'pending', NULL, NULL, ?, ?)`,
+      )
+        .bind(id, userId, JSON.stringify(payload), nowIso, nowIso)
+        .run();
+
+      logInfo("mcp_log_saved_meal_queued", {
+        userId,
+        id,
+        savedMealId: saved.id,
+        servings,
+        date,
+        calories: payload.calories,
+      });
+
+      const updatedDaySummary = await buildDaySummary(env.DB, env, userId, date, timezone);
+      return {
+        status: "queued",
+        id,
+        meal: formatSavedMeal(saved),
+        servings,
+        entry: payload,
+        updatedDaySummary,
+      };
+    }
+
+    case "get_weekly_adherence": {
+      const timezone = await getUserTimezone(env.DB, env, userId);
+      let weekStartDate: string;
+      if (args.weekStartDate !== undefined && args.weekStartDate !== null && args.weekStartDate !== "") {
+        const candidate = String(args.weekStartDate).trim();
+        if (!isValidDateString(candidate)) {
+          throw new ToolValidationError("weekStartDate must be a valid YYYY-MM-DD string.");
+        }
+        weekStartDate = candidate;
+      } else {
+        const today = formatDateInTimezone(new Date(), timezone);
+        weekStartDate = addDays(today, -getDayOfWeekMon0(today));
+      }
+      const weekEndDate = addDays(weekStartDate, 6);
+
+      const [aggRes, targetsRes, pendingRes, expRes] = await Promise.all([
+        env.DB.prepare(
+          `SELECT date,
+            SUM(calories) AS calories,
+            SUM(protein_g) AS protein_g,
+            COUNT(*) AS entry_count
+           FROM nutrition_entries
+           WHERE user_id = ? AND date >= ? AND date <= ? AND deleted = 0
+           GROUP BY date`,
+        )
+          .bind(userId, weekStartDate, weekEndDate)
+          .all<{
+            date: string;
+            calories: number;
+            protein_g: number;
+            entry_count: number;
+          }>(),
+        env.DB.prepare("SELECT * FROM daily_targets WHERE user_id = ?")
+          .bind(userId)
+          .all<DailyTargetRow>(),
+        env.DB.prepare(
+          `SELECT payload_json
+           FROM pending_writes
+           WHERE user_id = ?
+             AND status = 'pending'
+             AND kind = 'nutrition'
+             AND (hc_record_id IS NULL OR hc_record_id NOT IN (SELECT id FROM nutrition_entries WHERE user_id = ? AND deleted = 0))`,
+        )
+          .bind(userId, userId)
+          .all<{ payload_json: string }>(),
+        env.DB.prepare(
+          `SELECT date, expenditure_kcal
+           FROM expenditure_history
+           WHERE user_id = ? AND date >= ? AND date <= ?`,
+        )
+          .bind(userId, weekStartDate, weekEndDate)
+          .all<Pick<ExpenditureRow, "date" | "expenditure_kcal">>(),
+      ]);
+
+      const targetsByDow = new Map<number, DailyTargetRow>();
+      for (const t of targetsRes.results ?? []) {
+        targetsByDow.set(t.day_of_week, t);
+      }
+
+      const expByDate = new Map<string, number>();
+      for (const e of expRes.results ?? []) {
+        if (e.expenditure_kcal !== null && e.expenditure_kcal !== undefined) {
+          expByDate.set(e.date, e.expenditure_kcal);
+        }
+      }
+
+      const intakeByDate = new Map<
+        string,
+        { calories: number; proteinGrams: number; entryCount: number }
+      >();
+      for (const r of aggRes.results ?? []) {
+        intakeByDate.set(r.date, {
+          calories: r.calories,
+          proteinGrams: r.protein_g,
+          entryCount: r.entry_count,
+        });
+      }
+
+      for (const p of pendingRes.results ?? []) {
+        try {
+          const payload = JSON.parse(p.payload_json) as PendingNutritionPayload;
+          if (payload.date >= weekStartDate && payload.date <= weekEndDate) {
+            const cur = intakeByDate.get(payload.date) ?? {
+              calories: 0,
+              proteinGrams: 0,
+              entryCount: 0,
+            };
+            cur.calories += payload.calories;
+            cur.proteinGrams += payload.proteinGrams;
+            cur.entryCount += 1;
+            intakeByDate.set(payload.date, cur);
+          }
+        } catch {
+          // ignore malformed pending payload
+        }
+      }
+
+      let daysWithIntake = 0;
+      let totalCaloriesConsumed = 0;
+      let totalProteinConsumed = 0;
+      let totalCaloriesTarget = 0;
+      let consumedCaloriesOnTargetDays = 0;
+      let daysWithTargetAndIntake = 0;
+      let expSum = 0;
+      let expCount = 0;
+      let netVsExpSum = 0;
+      let netVsExpCount = 0;
+
+      const days: Array<Record<string, unknown>> = [];
+
+      for (let i = 0; i < 7; i++) {
+        const date = addDays(weekStartDate, i);
+        const dow = getDayOfWeekMon0(date);
+        const target = targetsByDow.get(dow);
+        const intake = intakeByDate.get(date);
+        const hasIntake = intake !== undefined && intake.entryCount > 0;
+        const consumedCalories = hasIntake ? round1(intake.calories) : 0;
+        const consumedProteinGrams = hasIntake ? round1(intake.proteinGrams) : 0;
+        const targetCalories = target ? round1(target.calories) : null;
+        const targetProteinGrams = target ? round1(target.protein_g) : null;
+        const rawExp = expByDate.get(date);
+        const expenditureKcal = rawExp !== undefined ? round1(rawExp) : null;
+        const netVsExpenditureKcal =
+          hasIntake && expenditureKcal !== null
+            ? round1(consumedCalories - expenditureKcal)
+            : null;
+
+        if (hasIntake) {
+          daysWithIntake++;
+          totalCaloriesConsumed += intake.calories;
+          totalProteinConsumed += intake.proteinGrams;
+          if (target) {
+            totalCaloriesTarget += target.calories;
+            consumedCaloriesOnTargetDays += intake.calories;
+            daysWithTargetAndIntake++;
+          }
+          if (expenditureKcal !== null) {
+            netVsExpSum += intake.calories - rawExp!;
+            netVsExpCount++;
+          }
+        }
+
+        if (rawExp !== undefined) {
+          expSum += rawExp;
+          expCount++;
+        }
+
+        days.push({
+          date,
+          dayName: DAY_NAMES[dow],
+          dayOfWeek: dow,
+          consumedCalories,
+          targetCalories,
+          consumedProteinGrams,
+          targetProteinGrams,
+          expenditureKcal,
+          netVsExpenditureKcal,
+        });
+      }
+
+      const roundedTotalConsumed = round1(totalCaloriesConsumed);
+      const roundedTotalTarget =
+        daysWithTargetAndIntake > 0 ? round1(totalCaloriesTarget) : null;
+      const calorieDeltaVsTarget =
+        daysWithTargetAndIntake > 0
+          ? round1(consumedCaloriesOnTargetDays - totalCaloriesTarget)
+          : null;
+
+      return {
+        weekStartDate,
+        weekEndDate,
+        timezone,
+        daysWithIntake,
+        totalCaloriesConsumed: roundedTotalConsumed,
+        totalCaloriesTarget: roundedTotalTarget,
+        calorieDeltaVsTarget,
+        averageDailyCalories:
+          daysWithIntake > 0 ? round1(totalCaloriesConsumed / daysWithIntake) : null,
+        averageDailyProteinGrams:
+          daysWithIntake > 0 ? round1(totalProteinConsumed / daysWithIntake) : null,
+        averageExpenditureKcal: expCount > 0 ? round1(expSum / expCount) : null,
+        netSurplusOrDeficitVsExpenditureKcal:
+          netVsExpCount > 0 ? round1(netVsExpSum) : null,
+        days,
       };
     }
 

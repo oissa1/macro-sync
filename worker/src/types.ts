@@ -10,9 +10,64 @@ export interface NutritionEntryRow {
   carbs_g: number;
   fat_g: number;
   fiber_g: number | null;
+  sodium_mg: number | null;
+  saturated_fat_g: number | null;
+  sugar_g: number | null;
   source_app: string | null;
   deleted: number;
   updated_at: string;
+}
+
+export interface SyncNutritionItem {
+  hcRecordId: string;
+  date: string;
+  startTime: string;
+  endTime?: string;
+  name?: string | null;
+  mealType?: string;
+  calories: number;
+  proteinGrams: number;
+  carbsGrams: number;
+  fatGrams: number;
+  fiberGrams?: number;
+  sodiumMg?: number;
+  saturatedFatGrams?: number;
+  sugarGrams?: number;
+  sourceApp?: string;
+}
+
+export interface SavedMealRow {
+  user_id: string;
+  id: string;
+  name: string;
+  serving_label: string | null;
+  calories: number;
+  protein_g: number;
+  carbs_g: number;
+  fat_g: number;
+  fiber_g: number;
+  sodium_mg: number | null;
+  saturated_fat_g: number | null;
+  sugar_g: number | null;
+  source: string;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SyncQueueFailedWrite {
+  id: string;
+  kind: string;
+  name: string | null;
+  error: string | null;
+  updatedAt: string;
+}
+
+export interface SyncQueueStatus {
+  pendingCount: number;
+  oldestPendingAt: string | null;
+  failedCount: number;
+  failedWrites: SyncQueueFailedWrite[];
 }
 
 export interface WeightEntryRow {
@@ -70,6 +125,9 @@ export interface PendingNutritionPayload {
   carbsGrams: number;
   fatGrams: number;
   fiberGrams: number;
+  sodiumMg?: number;
+  saturatedFatGrams?: number;
+  sugarGrams?: number;
   mealType?: string;
   date: string;
   startTime: string;
@@ -91,6 +149,9 @@ export interface PendingUpdateNutritionPayload {
   carbsGrams: number;
   fatGrams: number;
   fiberGrams?: number;
+  sodiumMg?: number;
+  saturatedFatGrams?: number;
+  sugarGrams?: number;
 }
 
 export interface PendingWeightPayload {

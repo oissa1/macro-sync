@@ -94,10 +94,15 @@ object HealthConnectMappers {
                             mealType = mealTypeToString(record.mealType),
                             timeLabel = formatLocalTime(record.startTime, zoneId),
                             startTimeEpochMs = record.startTime.toEpochMilli(),
+                            endTimeEpochMs = record.endTime.toEpochMilli(),
                             calories = record.energy?.inKilocalories ?: 0.0,
                             proteinGrams = record.protein?.inGrams ?: 0.0,
                             carbsGrams = record.totalCarbohydrate?.inGrams ?: 0.0,
                             fatGrams = record.totalFat?.inGrams ?: 0.0,
+                            fiberGrams = record.dietaryFiber?.inGrams ?: 0.0,
+                            sodiumMg = record.sodium?.inMilligrams,
+                            saturatedFatGrams = record.saturatedFat?.inGrams,
+                            sugarGrams = record.sugar?.inGrams,
                             sourceApp = sourceApp,
                             canDelete = sourceApp == TodayFoodEntry.MACROSYNC_PACKAGE
                         )
@@ -130,6 +135,9 @@ object HealthConnectMappers {
             carbsGrams = record.totalCarbohydrate?.inGrams ?: 0.0,
             fatGrams = record.totalFat?.inGrams ?: 0.0,
             fiberGrams = record.dietaryFiber?.inGrams ?: 0.0,
+            sodiumMg = record.sodium?.inMilligrams,
+            saturatedFatGrams = record.saturatedFat?.inGrams,
+            sugarGrams = record.sugar?.inGrams,
             sourceApp = record.metadata.dataOrigin.packageName
         )
     }
@@ -176,7 +184,10 @@ object HealthConnectMappers {
             protein = payload.proteinGrams.takeIf { it > 0.0 }?.let { Mass.grams(it) },
             totalCarbohydrate = payload.carbsGrams.takeIf { it > 0.0 }?.let { Mass.grams(it) },
             totalFat = payload.fatGrams.takeIf { it > 0.0 }?.let { Mass.grams(it) },
-            dietaryFiber = payload.fiberGrams.takeIf { it > 0.0 }?.let { Mass.grams(it) }
+            dietaryFiber = payload.fiberGrams.takeIf { it > 0.0 }?.let { Mass.grams(it) },
+            sodium = payload.sodiumMg?.takeIf { it > 0.0 }?.let { Mass.milligrams(it) },
+            saturatedFat = payload.saturatedFatGrams?.takeIf { it > 0.0 }?.let { Mass.grams(it) },
+            sugar = payload.sugarGrams?.takeIf { it > 0.0 }?.let { Mass.grams(it) }
         )
     }
 
@@ -195,6 +206,9 @@ object HealthConnectMappers {
                 carbsGrams = payload.carbsGrams,
                 fatGrams = payload.fatGrams,
                 fiberGrams = payload.fiberGrams,
+                sodiumMg = payload.sodiumMg,
+                saturatedFatGrams = payload.saturatedFatGrams,
+                sugarGrams = payload.sugarGrams,
                 startTime = payload.startTime,
                 endTime = payload.endTime,
                 date = payload.date

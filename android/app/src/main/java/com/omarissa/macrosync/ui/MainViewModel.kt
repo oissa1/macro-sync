@@ -8,7 +8,9 @@ import androidx.lifecycle.viewModelScope
 import com.omarissa.macrosync.data.ApiClient
 import com.omarissa.macrosync.data.ExportFileImporter
 import com.omarissa.macrosync.data.MacroFactorImportResult
+import com.omarissa.macrosync.data.PendingNutritionPayload
 import com.omarissa.macrosync.data.PkceHelper
+import com.omarissa.macrosync.data.SavedMealDto
 import com.omarissa.macrosync.data.SettingsStore
 import com.omarissa.macrosync.data.StatusSummary
 import com.omarissa.macrosync.data.TodayFoodEntry
@@ -46,12 +48,18 @@ data class MainUiState(
     val selectedDayOffset: Int = 0,
     val selectedDateLabel: String = "Today",
     val deletingEntryId: String? = null,
+    val editingEntryId: String? = null,
     val isSyncing: Boolean = false,
+    val isRetryingFailedWrites: Boolean = false,
     val lastSyncAt: String? = null,
     val lastSyncStatus: String? = null,
     val lastSyncError: String? = null,
     val isImporting: Boolean = false,
     val lastImportResult: MacroFactorImportResult? = null,
+    val savedMeals: List<SavedMealDto> = emptyList(),
+    val isLoadingSavedMeals: Boolean = false,
+    val savedMealsError: String? = null,
+    val isLoggingQuickMeal: Boolean = false,
     val snackbarMessage: String? = null
 ) {
     val canStepBackward: Boolean get() = selectedDayOffset > -6
@@ -92,12 +100,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var refreshStatusJob: Job? = null
     private var refreshTodayEntriesJob: Job? = null
+    private var savedMealsJob: Job? = null
     private var recentEntriesByDate: Map<String, List<TodayFoodEntry>> = emptyMap()
+    private var lastAutoSyncAtMs: Long = 0L
 
     init {
         refreshPermissions()
         if (settingsStore.isSignedIn()) {
-            refreshStatus()
+            refreshStatus(autoSyncIfPending = true)
+        }
+    }
+
+    fun onAppForegrounded() {
+        refreshPermissions()
+        if (settingsStore.isSignedIn()) {
+            refreshStatus(autoSyncIfPending = true)
         }
     }
 
@@ -128,6 +145,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (urlChanged && wasSignedIn) {
             refreshStatusJob?.cancel()
             refreshStatusJob = null
+            savedMealsJob?.cancel()
+            savedMealsJob = null
             settingsStore.clearAuth()
             SyncScheduler.cancel(getApplication())
             _uiState.update {
@@ -142,6 +161,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     statusError = null,
                     isRefreshingStatus = false,
                     lastImportResult = null,
+                    savedMeals = emptyList(),
+                    isLoadingSavedMeals = false,
+                    savedMealsError = null,
                     snackbarMessage = "Server URL saved. Please sign in again."
                 )
             }
@@ -311,6 +333,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut() {
         refreshStatusJob?.cancel()
         refreshStatusJob = null
+        savedMealsJob?.cancel()
+        savedMealsJob = null
 
         val oldServerUrl = settingsStore.serverUrl
         val oldToken = settingsStore.deviceSyncToken
@@ -327,6 +351,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 statusError = null,
                 isRefreshingStatus = false,
                 lastImportResult = null,
+                savedMeals = emptyList(),
+                isLoadingSavedMeals = false,
+                savedMealsError = null,
                 snackbarMessage = "Signed out"
             )
         }
@@ -478,7 +505,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshStatus() {
+    fun editFoodEntry(
+        entry: TodayFoodEntry,
+        name: String,
+        calories: Double,
+        proteinGrams: Double,
+        carbsGrams: Double,
+        fatGrams: Double,
+        fiberGrams: Double
+    ) {
+        if (!entry.canDelete) return
+        if (_uiState.value.editingEntryId != null || _uiState.value.deletingEntryId != null) return
+
+        val trimmedName = name.trim().ifEmpty { entry.name }
+        _uiState.update { it.copy(editingEntryId = entry.hcRecordId) }
+        viewModelScope.launch {
+            var inserted = false
+            try {
+                val startInstant = Instant.ofEpochMilli(entry.startTimeEpochMs)
+                val endInstant = Instant.ofEpochMilli(entry.endTimeEpochMs)
+                    .takeIf { it.isAfter(startInstant) }
+                    ?: startInstant.plusSeconds(60)
+                val updatedRecord = HealthConnectMappers.pendingNutritionToRecord(
+                    payload = PendingNutritionPayload(
+                        name = trimmedName,
+                        mealType = entry.mealType,
+                        calories = calories.coerceAtLeast(0.0),
+                        proteinGrams = proteinGrams.coerceAtLeast(0.0),
+                        carbsGrams = carbsGrams.coerceAtLeast(0.0),
+                        fatGrams = fatGrams.coerceAtLeast(0.0),
+                        fiberGrams = fiberGrams.coerceAtLeast(0.0),
+                        sodiumMg = entry.sodiumMg,
+                        saturatedFatGrams = entry.saturatedFatGrams,
+                        sugarGrams = entry.sugarGrams,
+                        startTime = startInstant.toString(),
+                        endTime = endInstant.toString()
+                    ),
+                    zoneId = ZoneId.systemDefault(),
+                    now = startInstant
+                )
+                healthConnect.insertNutrition(updatedRecord)
+                inserted = true
+                healthConnect.deleteNutrition(entry.hcRecordId)
+                loadTodayEntriesInternal()
+                if (settingsStore.isSignedIn()) {
+                    val syncResult = syncManager.runSync(isBackground = false)
+                    _uiState.update {
+                        it.copy(
+                            lastSyncAt = settingsStore.lastSyncAt,
+                            lastSyncStatus = settingsStore.lastSyncStatus,
+                            lastSyncError = settingsStore.lastSyncError
+                        )
+                    }
+                    if (syncResult.ok) {
+                        refreshStatus()
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        editingEntryId = null,
+                        snackbarMessage = "Updated $trimmedName"
+                    )
+                }
+            } catch (e: CancellationException) {
+                if (_uiState.value.editingEntryId == entry.hcRecordId) {
+                    _uiState.update { it.copy(editingEntryId = null) }
+                }
+                throw e
+            } catch (e: Exception) {
+                if (inserted) {
+                    loadTodayEntriesInternal()
+                }
+                _uiState.update {
+                    it.copy(
+                        editingEntryId = null,
+                        snackbarMessage = "Failed to update $trimmedName: ${e.message ?: "Unknown error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshStatus(autoSyncIfPending: Boolean = false) {
         if (!settingsStore.isSignedIn()) return
         refreshStatusJob?.cancel()
         val requestServerUrl = settingsStore.serverUrl
@@ -511,6 +619,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         statusError = null
                     )
                 }
+                if (autoSyncIfPending && summary.pendingWritesCount > 0 && !_uiState.value.isSyncing) {
+                    val permsGranted = _uiState.value.permissions.allCoreGranted ||
+                        runCatching { healthConnect.getPermissionSummary().allCoreGranted }.getOrDefault(false)
+                    val nowMs = System.currentTimeMillis()
+                    if (permsGranted && (nowMs - lastAutoSyncAtMs) >= AUTO_SYNC_THROTTLE_MS) {
+                        lastAutoSyncAtMs = nowMs
+                        triggerSyncNow(quiet = true)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -525,23 +642,222 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun triggerSyncNow() {
+    fun triggerSyncNow(quiet: Boolean = false) {
+        if (_uiState.value.isSyncing) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncing = true) }
             val result = syncManager.runSync()
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                val snackbar = when {
+                    !result.ok -> "Sync failed: ${result.message}"
+                    !quiet -> result.message
+                    result.appliedWrites > 0 -> "Synced ${result.appliedWrites} pending write${if (result.appliedWrites == 1) "" else "s"}"
+                    else -> state.snackbarMessage
+                }
+                state.copy(
                     isSyncing = false,
                     lastSyncAt = settingsStore.lastSyncAt,
                     lastSyncStatus = settingsStore.lastSyncStatus,
                     lastSyncError = settingsStore.lastSyncError,
-                    snackbarMessage = if (result.ok) result.message else "Sync failed: ${result.message}"
+                    snackbarMessage = snackbar
                 )
             }
             if (result.ok) {
-                refreshStatus()
+                refreshStatus(autoSyncIfPending = false)
             }
             refreshTodayEntries()
+        }
+    }
+
+    fun retryFailedWrites() {
+        if (!settingsStore.isSignedIn()) return
+        if (_uiState.value.isRetryingFailedWrites || _uiState.value.isSyncing) return
+
+        val requestServerUrl = settingsStore.serverUrl
+        val requestToken = settingsStore.deviceSyncToken
+        _uiState.update { it.copy(isRetryingFailedWrites = true) }
+        viewModelScope.launch {
+            try {
+                val retryResult = apiClient.retryFailedWrites(
+                    serverUrl = requestServerUrl,
+                    token = requestToken
+                )
+                _uiState.update { it.copy(isRetryingFailedWrites = false) }
+                if (!retryResult.ok && !retryResult.error.isNullOrBlank()) {
+                    _uiState.update { it.copy(snackbarMessage = "Retry failed: ${retryResult.error}") }
+                    return@launch
+                }
+                triggerSyncNow(quiet = false)
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(isRetryingFailedWrites = false) }
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isRetryingFailedWrites = false,
+                        snackbarMessage = "Retry failed: ${e.message ?: "Unknown error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadSavedMeals() {
+        if (!settingsStore.isSignedIn()) return
+        savedMealsJob?.cancel()
+        val requestServerUrl = settingsStore.serverUrl
+        val requestToken = settingsStore.deviceSyncToken
+        savedMealsJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingSavedMeals = true, savedMealsError = null) }
+            try {
+                val meals = apiClient.fetchSavedMeals(
+                    serverUrl = requestServerUrl,
+                    token = requestToken
+                )
+                if (!settingsStore.isSignedIn() ||
+                    settingsStore.serverUrl != requestServerUrl ||
+                    settingsStore.deviceSyncToken != requestToken
+                ) {
+                    return@launch
+                }
+                _uiState.update {
+                    it.copy(
+                        savedMeals = meals,
+                        isLoadingSavedMeals = false,
+                        savedMealsError = null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!settingsStore.isSignedIn()) return@launch
+                _uiState.update {
+                    it.copy(
+                        isLoadingSavedMeals = false,
+                        savedMealsError = e.message ?: "Failed to load saved meals"
+                    )
+                }
+            }
+        }
+    }
+
+    fun logSavedMeal(
+        meal: SavedMealDto,
+        multiplier: Double = 1.0,
+        onLogged: () -> Unit = {}
+    ) {
+        val safeMultiplier = multiplier.coerceAtLeast(0.1)
+        val displayName = if (safeMultiplier == 1.0) {
+            meal.name
+        } else {
+            val multText = if (safeMultiplier % 1.0 == 0.0) {
+                safeMultiplier.toInt().toString()
+            } else {
+                safeMultiplier.toString()
+            }
+            "${meal.name} (${multText}x)"
+        }
+        logNutritionDirectly(
+            payload = PendingNutritionPayload(
+                name = displayName,
+                mealType = inferMealTypeForNow(),
+                calories = meal.calories * safeMultiplier,
+                proteinGrams = meal.proteinGrams * safeMultiplier,
+                carbsGrams = meal.carbsGrams * safeMultiplier,
+                fatGrams = meal.fatGrams * safeMultiplier,
+                fiberGrams = meal.fiberGrams * safeMultiplier,
+                sodiumMg = meal.sodiumMg?.times(safeMultiplier),
+                saturatedFatGrams = meal.saturatedFatGrams?.times(safeMultiplier),
+                sugarGrams = meal.sugarGrams?.times(safeMultiplier)
+            ),
+            displayName = displayName,
+            onLogged = onLogged
+        )
+    }
+
+    fun logQuickCustomMeal(
+        name: String,
+        calories: Double,
+        proteinGrams: Double,
+        carbsGrams: Double,
+        fatGrams: Double,
+        fiberGrams: Double,
+        onLogged: () -> Unit = {}
+    ) {
+        val trimmedName = name.trim().ifEmpty { "Quick Meal" }
+        logNutritionDirectly(
+            payload = PendingNutritionPayload(
+                name = trimmedName,
+                mealType = inferMealTypeForNow(),
+                calories = calories.coerceAtLeast(0.0),
+                proteinGrams = proteinGrams.coerceAtLeast(0.0),
+                carbsGrams = carbsGrams.coerceAtLeast(0.0),
+                fatGrams = fatGrams.coerceAtLeast(0.0),
+                fiberGrams = fiberGrams.coerceAtLeast(0.0)
+            ),
+            displayName = trimmedName,
+            onLogged = onLogged
+        )
+    }
+
+    private fun logNutritionDirectly(
+        payload: PendingNutritionPayload,
+        displayName: String,
+        onLogged: () -> Unit
+    ) {
+        if (_uiState.value.isLoggingQuickMeal) return
+        _uiState.update { it.copy(isLoggingQuickMeal = true) }
+        viewModelScope.launch {
+            try {
+                val now = Instant.now()
+                val record = HealthConnectMappers.pendingNutritionToRecord(
+                    payload = payload,
+                    zoneId = ZoneId.systemDefault(),
+                    now = now
+                )
+                healthConnect.insertNutrition(record)
+                loadTodayEntriesInternal()
+                if (settingsStore.isSignedIn()) {
+                    val syncResult = syncManager.runSync(isBackground = false)
+                    _uiState.update {
+                        it.copy(
+                            lastSyncAt = settingsStore.lastSyncAt,
+                            lastSyncStatus = settingsStore.lastSyncStatus,
+                            lastSyncError = settingsStore.lastSyncError
+                        )
+                    }
+                    if (syncResult.ok) {
+                        refreshStatus(autoSyncIfPending = false)
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        isLoggingQuickMeal = false,
+                        snackbarMessage = "Logged $displayName"
+                    )
+                }
+                onLogged()
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(isLoggingQuickMeal = false) }
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isLoggingQuickMeal = false,
+                        snackbarMessage = "Failed to log $displayName: ${e.message ?: "Unknown error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun inferMealTypeForNow(): String {
+        val hour = Instant.now().atZone(ZoneId.systemDefault()).hour
+        return when (hour) {
+            in 5..10 -> "breakfast"
+            in 11..14 -> "lunch"
+            in 17..21 -> "dinner"
+            else -> "snack"
         }
     }
 
@@ -549,12 +865,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isImporting = true) }
             val result = exporter.importFromUri(uri)
+            val successMsg = buildString {
+                append("Imported ${result.targetsCount} targets, ${result.expenditureCount} TDEE, ${result.weightsCount} weights")
+                if (result.savedMealsImported > 0) {
+                    append(", ${result.savedMealsImported} saved meals")
+                }
+            }
             _uiState.update {
                 it.copy(
                     isImporting = false,
                     lastImportResult = result,
                     snackbarMessage = if (result.ok && result.error.isNullOrBlank()) {
-                        "Imported ${result.targetsCount} targets, ${result.expenditureCount} TDEE, ${result.weightsCount} weights"
+                        successMsg
                     } else {
                         "Import failed: ${result.error ?: "Unknown error"}"
                     }
@@ -572,5 +894,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun currentDeviceName(): String {
         return Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
+    }
+
+    companion object {
+        private const val AUTO_SYNC_THROTTLE_MS = 30_000L
     }
 }

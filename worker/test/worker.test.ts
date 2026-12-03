@@ -2184,4 +2184,960 @@ describe("MCP delete_food & edit_food Tools + Sync Ack", () => {
       expect(res.headers.get("WWW-Authenticate")).toContain('error="insufficient_scope"');
     }
   });
+
+  it("supports save_meal (upsert by name), get_saved_meals, log_saved_meal (servings + micros), delete_saved_meal, and GET /api/saved-meals", async () => {
+    const env = createTestEnv();
+    const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env, DEFAULT_USER);
+
+    const callTool = async (name: string, args: Record<string, unknown>) => {
+      const res = await invoke(env, "/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: args },
+        }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as {
+        result: { isError?: boolean; structuredContent: Record<string, unknown> };
+      };
+    };
+
+    // Save a meal with micros
+    const save1 = await callTool("save_meal", {
+      name: "Greek Yogurt Bowl",
+      servingLabel: "1 bowl",
+      calories: 320,
+      proteinGrams: 30,
+      carbsGrams: 34,
+      fatGrams: 6,
+      fiberGrams: 5,
+      sodiumMg: 120,
+      saturatedFatGrams: 1.5,
+      sugarGrams: 14,
+      notes: "Fage 0% + berries + honey",
+    });
+    expect(save1.result.structuredContent.saved).toBe(true);
+    expect(save1.result.structuredContent.updated).toBe(false);
+    const savedMeal1 = save1.result.structuredContent.meal as { id: string; name: string; calories: number };
+    expect(savedMeal1.name).toBe("Greek Yogurt Bowl");
+    expect(savedMeal1.calories).toBe(320);
+
+    // Save again with same name (different casing) -> updates in place instead of duplicating
+    const save2 = await callTool("save_meal", {
+      name: "greek yogurt bowl",
+      servingLabel: "1 large bowl",
+      calories: 360,
+      proteinGrams: 35,
+      carbsGrams: 36,
+      fatGrams: 7,
+      fiberGrams: 6,
+      sodiumMg: 140,
+      saturatedFatGrams: 2,
+      sugarGrams: 16,
+      notes: "Extra protein scoop",
+    });
+    expect(save2.result.structuredContent.updated).toBe(true);
+    const savedMeal2 = save2.result.structuredContent.meal as { id: string; calories: number };
+    expect(savedMeal2.id).toBe(savedMeal1.id);
+    expect(savedMeal2.calories).toBe(360);
+
+    // Save a second distinct meal
+    await callTool("save_meal", {
+      name: "Chicken & Rice",
+      calories: 550,
+      proteinGrams: 50,
+      carbsGrams: 60,
+      fatGrams: 10,
+      notes: "Meal prep",
+    });
+
+    // get_saved_meals with query matching notes
+    const listFiltered = await callTool("get_saved_meals", { query: "prep" });
+    expect(listFiltered.result.structuredContent.count).toBe(1);
+    const filteredMeals = listFiltered.result.structuredContent.meals as Array<{ name: string }>;
+    expect(filteredMeals[0]!.name).toBe("Chicken & Rice");
+
+    // GET /api/saved-meals (Device Bearer auth)
+    const apiRes = await invoke(env, "/api/saved-meals", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${deviceToken}` },
+    });
+    expect(apiRes.status).toBe(200);
+    const apiJson = (await apiRes.json()) as { ok: boolean; meals: Array<{ id: string; name: string }> };
+    expect(apiJson.ok).toBe(true);
+    expect(apiJson.meals).toHaveLength(2);
+
+    // log_saved_meal by substring name with 1.5 servings
+    const logRes = await callTool("log_saved_meal", {
+      name: "yogurt",
+      servings: 1.5,
+      mealType: "breakfast",
+      date: "2026-12-02",
+    });
+    expect(logRes.result.structuredContent.status).toBe("queued");
+    expect(logRes.result.structuredContent.servings).toBe(1.5);
+    const loggedEntry = logRes.result.structuredContent.entry as {
+      name: string;
+      calories: number;
+      proteinGrams: number;
+      sodiumMg: number;
+      saturatedFatGrams: number;
+      sugarGrams: number;
+    };
+    expect(loggedEntry.name).toBe("greek yogurt bowl (1.5x)");
+    expect(loggedEntry.calories).toBe(540);
+    expect(loggedEntry.proteinGrams).toBe(52.5);
+    expect(loggedEntry.sodiumMg).toBe(210);
+    expect(loggedEntry.saturatedFatGrams).toBe(3);
+    expect(loggedEntry.sugarGrams).toBe(24);
+    const daySummary = logRes.result.structuredContent.updatedDaySummary as {
+      consumed: { calories: number; proteinGrams: number };
+    };
+    expect(daySummary.consumed.calories).toBe(540);
+    expect(daySummary.consumed.proteinGrams).toBe(52.5);
+
+    // delete_saved_meal by name
+    const delRes = await callTool("delete_saved_meal", { name: "Chicken & Rice" });
+    expect(delRes.result.structuredContent.deleted).toBe(true);
+
+    const listAfterDel = await callTool("get_saved_meals", {});
+    expect(listAfterDel.result.structuredContent.count).toBe(1);
+  });
+
+  it("imports Recipes (per-serving division) and Custom Foods (skipping null macros) from MacroFactor .xlsx", async () => {
+    const env = createTestEnv();
+    const { deviceToken } = await signInMobileUser(env, DEFAULT_USER);
+
+    const wb = XLSX.utils.book_new();
+    const recipesSheet = XLSX.utils.json_to_sheet([
+      {
+        "Recipe Name": "Overnight Oats Batch",
+        "Serving Qty": 4,
+        "Calories (kcal)": 1600,
+        "Protein (g)": 120,
+        "Fat (g)": 32,
+        "Carbs (g)": 200,
+        "Fiber (g)": 28,
+        "Sodium (mg)": 400,
+        "Saturated Fat (g)": 6,
+        "Sugars (g)": 36,
+      },
+    ]);
+    XLSX.utils.book_append_sheet(wb, recipesSheet, "Recipes");
+
+    const customFoodsSheet = XLSX.utils.json_to_sheet([
+      {
+        "Food Name": "Whey Isolate",
+        "Serving Size": "scoop (30g)",
+        "Serving Qty": 1,
+        "Calories (kcal)": 120,
+        "Fat (g)": 1,
+        "Carbs (g)": 2,
+        "Protein (g)": 26,
+        "Fiber (g)": 0,
+        "Sodium (mg)": 75,
+        "Saturated Fat (g)": 0.5,
+        "Sugars (g)": 1,
+      },
+      {
+        "Food Name": "Incomplete Custom Item",
+        "Serving Size": "1 unit",
+        "Serving Qty": 1,
+        "Calories (kcal)": null,
+        "Fat (g)": null,
+        "Carbs (g)": null,
+        "Protein (g)": null,
+      },
+    ]);
+    XLSX.utils.book_append_sheet(wb, customFoodsSheet, "Custom Foods");
+
+    const xlsxBytes = new Uint8Array(XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer);
+
+    // Direct parser check
+    const parsed = parseMacroFactorWorkbook(xlsxBytes, "macrofactor.xlsx");
+    expect(parsed.savedMeals).toHaveLength(2);
+    const recipe = parsed.savedMeals.find((m) =>
+      /^mf-recipe-overnight-oats-batch-[0-9a-f]{8}$/.test(m.id),
+    );
+    expect(recipe).toMatchObject({
+      name: "Overnight Oats Batch",
+      servingLabel: "1 serving",
+      calories: 400,
+      proteinGrams: 30,
+      fatGrams: 8,
+      carbsGrams: 50,
+      fiberGrams: 7,
+      sodiumMg: 100,
+      saturatedFatGrams: 1.5,
+      sugarGrams: 9,
+      source: "macrofactor_recipe",
+    });
+    const customFood = parsed.savedMeals.find((m) =>
+      /^mf-custom-whey-isolate-[0-9a-f]{8}$/.test(m.id),
+    );
+    expect(customFood).toMatchObject({
+      name: "Whey Isolate",
+      servingLabel: "1 scoop (30g)",
+      calories: 120,
+      proteinGrams: 26,
+      carbsGrams: 2,
+      fatGrams: 1,
+      sodiumMg: 75,
+      saturatedFatGrams: 0.5,
+      sugarGrams: 1,
+      source: "macrofactor_custom_food",
+    });
+
+    // Endpoint check + idempotent re-import
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const importRes = await invoke(env, "/api/import/macrofactor-xlsx", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${deviceToken}`,
+          "Content-Type": "application/octet-stream",
+          "X-Filename": "macrofactor.xlsx",
+        },
+        body: xlsxBytes,
+      });
+      expect(importRes.status).toBe(200);
+      const importJson = (await importRes.json()) as { ok: boolean; savedMealsImported: number };
+      expect(importJson.ok).toBe(true);
+      expect(importJson.savedMealsImported).toBe(2);
+    }
+
+    const mealsRes = await invoke(env, "/api/saved-meals", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${deviceToken}` },
+    });
+    const mealsJson = (await mealsRes.json()) as { ok: boolean; meals: Array<{ id: string }> };
+    expect(mealsJson.meals).toHaveLength(2);
+  });
+
+  it("exposes syncQueue in get_today_summary & GET /api/status and retries failed writes via POST /api/sync/retry-failed", async () => {
+    const env = createTestEnv();
+    const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env, DEFAULT_USER);
+
+    // Queue two foods via MCP
+    const logOne = async (name: string) => {
+      const res = await invoke(env, "/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "log_food",
+            arguments: {
+              name,
+              calories: 250,
+              proteinGrams: 20,
+              carbsGrams: 25,
+              fatGrams: 8,
+              date: "2026-12-02",
+            },
+          },
+        }),
+      });
+      const json = (await res.json()) as { result: { structuredContent: { pendingWriteId: string } } };
+      return json.result.structuredContent.pendingWriteId;
+    };
+
+    const id1 = await logOne("Failed Shake");
+    const id2 = await logOne("Pending Banana");
+
+    // Mark id1 as failed via /api/sync/ack
+    const ackRes = await invoke(env, "/api/sync/ack", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        results: [{ id: id1, status: "failed", error: "Health Connect permission denied" }],
+      }),
+    });
+    expect(ackRes.status).toBe(200);
+
+    // Check GET /api/status syncQueue
+    const statusRes = await invoke(env, "/api/status", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${deviceToken}` },
+    });
+    expect(statusRes.status).toBe(200);
+    const statusJson = (await statusRes.json()) as {
+      syncQueue: {
+        pendingCount: number;
+        oldestPendingAt: string | null;
+        failedCount: number;
+        failedWrites: Array<{ id: string; kind: string; name: string | null; error: string | null }>;
+      };
+    };
+    expect(statusJson.syncQueue.pendingCount).toBe(1);
+    expect(statusJson.syncQueue.oldestPendingAt).toBeTruthy();
+    expect(statusJson.syncQueue.failedCount).toBe(1);
+    expect(statusJson.syncQueue.failedWrites[0]).toMatchObject({
+      id: id1,
+      kind: "nutrition",
+      name: "Failed Shake",
+      error: "Health Connect permission denied",
+    });
+
+    // Check get_today_summary syncQueue
+    const summaryRes = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "get_today_summary", arguments: { date: "2026-12-02" } },
+      }),
+    });
+    const summaryJson = (await summaryRes.json()) as {
+      result: { structuredContent: { syncQueue: typeof statusJson.syncQueue } };
+    };
+    expect(summaryJson.result.structuredContent.syncQueue.pendingCount).toBe(1);
+    expect(summaryJson.result.structuredContent.syncQueue.failedCount).toBe(1);
+
+    // Retry failed writes
+    const retryRes = await invoke(env, "/api/sync/retry-failed", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${deviceToken}` },
+    });
+    expect(retryRes.status).toBe(200);
+    const retryJson = (await retryRes.json()) as { ok: boolean; retriedCount: number };
+    expect(retryJson).toEqual({ ok: true, retriedCount: 1 });
+
+    // Now status should show 2 pending and 0 failed
+    const statusAfter = await invoke(env, "/api/status", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${deviceToken}` },
+    });
+    const statusAfterJson = (await statusAfter.json()) as {
+      syncQueue: { pendingCount: number; failedCount: number; failedWrites: unknown[] };
+    };
+    expect(statusAfterJson.syncQueue.pendingCount).toBe(2);
+    expect(statusAfterJson.syncQueue.failedCount).toBe(0);
+    expect(statusAfterJson.syncQueue.failedWrites).toHaveLength(0);
+    expect(id2).toBeTruthy();
+  });
+
+  it("computes Mon-Sun weekly adherence rollup in get_weekly_adherence", async () => {
+    const env = createTestEnv();
+    const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env, DEFAULT_USER);
+
+    // Set targets for all 7 days (2000 kcal, 160g protein) and expenditure for Mon-Wed
+    await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "update_targets_and_expenditure",
+          arguments: {
+            targets: { allDays: { calories: 2000, proteinGrams: 160, carbsGrams: 200, fatGrams: 60 } },
+            expenditureKcal: 2500,
+            date: "2026-11-30", // Monday
+          },
+        },
+      }),
+    });
+
+    await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "update_targets_and_expenditure",
+          arguments: { expenditureKcal: 2600, date: "2026-12-01" }, // Tuesday
+        },
+      }),
+    });
+
+    // Sync nutrition for Monday (1800 kcal, 150g pro) and Tuesday (2200 kcal, 170g pro)
+    await invoke(env, "/api/sync/health-connect", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        nutrition: [
+          {
+            hcRecordId: "wk-mon-1",
+            date: "2026-11-30",
+            startTime: "2026-11-30T19:00:00Z",
+            name: "Mon Meal",
+            calories: 1800,
+            proteinGrams: 150,
+            carbsGrams: 180,
+            fatGrams: 50,
+          },
+          {
+            hcRecordId: "wk-tue-1",
+            date: "2026-12-01",
+            startTime: "2026-12-01T19:00:00Z",
+            name: "Tue Meal",
+            calories: 2200,
+            proteinGrams: 170,
+            carbsGrams: 220,
+            fatGrams: 65,
+          },
+        ],
+        weights: [],
+      }),
+    });
+
+    const res = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "get_weekly_adherence",
+          arguments: { weekStartDate: "2026-11-30" },
+        },
+      }),
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      result: {
+        structuredContent: {
+          weekStartDate: string;
+          weekEndDate: string;
+          daysWithIntake: number;
+          totalCaloriesConsumed: number;
+          totalCaloriesTarget: number;
+          calorieDeltaVsTarget: number;
+          averageDailyCalories: number;
+          averageDailyProteinGrams: number;
+          averageExpenditureKcal: number;
+          netSurplusOrDeficitVsExpenditureKcal: number;
+          days: Array<{
+            date: string;
+            dayName: string;
+            dayOfWeek: number;
+            consumedCalories: number;
+            targetCalories: number | null;
+            consumedProteinGrams: number;
+            targetProteinGrams: number | null;
+            expenditureKcal: number | null;
+            netVsExpenditureKcal: number | null;
+          }>;
+        };
+      };
+    };
+
+    const data = json.result.structuredContent;
+    expect(data.weekStartDate).toBe("2026-11-30");
+    expect(data.weekEndDate).toBe("2026-12-06");
+    expect(data.days).toHaveLength(7);
+    expect(data.days[0]).toMatchObject({
+      date: "2026-11-30",
+      dayName: "Monday",
+      dayOfWeek: 0,
+      consumedCalories: 1800,
+      targetCalories: 2000,
+      consumedProteinGrams: 150,
+      targetProteinGrams: 160,
+      expenditureKcal: 2500,
+      netVsExpenditureKcal: -700,
+    });
+    expect(data.days[1]).toMatchObject({
+      date: "2026-12-01",
+      dayName: "Tuesday",
+      dayOfWeek: 1,
+      consumedCalories: 2200,
+      expenditureKcal: 2600,
+      netVsExpenditureKcal: -400,
+    });
+    expect(data.days[6]!.dayName).toBe("Sunday");
+    expect(data.days[6]!.dayOfWeek).toBe(6);
+
+    expect(data.daysWithIntake).toBe(2);
+    expect(data.totalCaloriesConsumed).toBe(4000);
+    expect(data.totalCaloriesTarget).toBe(4000);
+    expect(data.calorieDeltaVsTarget).toBe(0);
+    expect(data.averageDailyCalories).toBe(2000);
+    expect(data.averageDailyProteinGrams).toBe(160);
+    expect(data.averageExpenditureKcal).toBe(2550);
+    expect(data.netSurplusOrDeficitVsExpenditureKcal).toBe(-1100);
+  });
+
+  it("roundtrips optional label micronutrients (sodiumMg, saturatedFatGrams, sugarGrams) across sync, ack, log_food, edit_food, and get_food_log", async () => {
+    const env = createTestEnv();
+    const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env, DEFAULT_USER);
+
+    // 1. Sync a nutrition entry with micros from Health Connect
+    const syncRes = await invoke(env, "/api/sync/health-connect", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        nutrition: [
+          {
+            hcRecordId: "hc-micro-1",
+            date: "2026-12-02",
+            startTime: "2026-12-02T17:00:00Z",
+            name: "Turkey Wrap",
+            calories: 480,
+            proteinGrams: 36,
+            carbsGrams: 44,
+            fatGrams: 16,
+            fiberGrams: 6,
+            sodiumMg: 920,
+            saturatedFatGrams: 4.5,
+            sugarGrams: 5,
+          },
+        ],
+        weights: [],
+      }),
+    });
+    expect(syncRes.status).toBe(200);
+
+    // 2. Log a food via MCP with micros
+    const logRes = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "log_food",
+          arguments: {
+            name: "Protein Bar",
+            calories: 210,
+            proteinGrams: 20,
+            carbsGrams: 22,
+            fatGrams: 7,
+            fiberGrams: 8,
+            sodiumMg: 240,
+            saturatedFatGrams: 2.5,
+            sugarGrams: 3,
+            date: "2026-12-02",
+          },
+        },
+      }),
+    });
+    const logJson = (await logRes.json()) as {
+      result: { structuredContent: { pendingWriteId: string } };
+    };
+    const pendingId = logJson.result.structuredContent.pendingWriteId;
+
+    // 3. Verify get_food_log returns micros on both synced and pending entries
+    const foodLog1 = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "get_food_log", arguments: { date: "2026-12-02" } },
+      }),
+    });
+    const foodLog1Json = (await foodLog1.json()) as {
+      result: {
+        structuredContent: {
+          syncedEntries: Array<Record<string, unknown>>;
+          pendingEntries: Array<Record<string, unknown>>;
+        };
+      };
+    };
+    expect(foodLog1Json.result.structuredContent.syncedEntries[0]).toMatchObject({
+      id: "hc-micro-1",
+      sodiumMg: 920,
+      saturatedFatGrams: 4.5,
+      sugarGrams: 5,
+    });
+    expect(foodLog1Json.result.structuredContent.pendingEntries[0]).toMatchObject({
+      id: pendingId,
+      sodiumMg: 240,
+      saturatedFatGrams: 2.5,
+      sugarGrams: 3,
+    });
+
+    // 4. Ack pending write -> persisted to nutrition_entries with micros
+    await invoke(env, "/api/sync/ack", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        results: [{ id: pendingId, status: "applied", hcRecordId: "hc-micro-bar-2" }],
+      }),
+    });
+
+    // 5. Edit synced entry's micros via edit_food and verify get_food_log
+    await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "edit_food",
+          arguments: {
+            id: "hc-micro-bar-2",
+            sodiumMg: 300,
+            sugarGrams: 4,
+          },
+        },
+      }),
+    });
+
+    const foodLog2 = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "get_food_log", arguments: { date: "2026-12-02" } },
+      }),
+    });
+    const foodLog2Json = (await foodLog2.json()) as {
+      result: { structuredContent: { syncedEntries: Array<Record<string, unknown>> } };
+    };
+    const barEntry = foodLog2Json.result.structuredContent.syncedEntries.find(
+      (e) => e.id === "hc-micro-bar-2",
+    );
+    expect(barEntry).toMatchObject({
+      sodiumMg: 300,
+      saturatedFatGrams: 2.5,
+      sugarGrams: 4,
+    });
+  });
+
+  it("prevents slug collisions and skips/clamps negative macros when importing saved meals", () => {
+    const wb = XLSX.utils.book_new();
+    const longPrefix = "a".repeat(85);
+    const recipesSheet = XLSX.utils.json_to_sheet([
+      {
+        "Recipe Name": "Chicken + Rice",
+        "Serving Qty": 1,
+        "Calories (kcal)": 500,
+        "Protein (g)": 45,
+        "Fat (g)": 10,
+        "Carbs (g)": 55,
+        "Fiber (g)": -3,
+        "Sodium (mg)": -50,
+        "Saturated Fat (g)": -1,
+        "Sugars (g)": -2,
+      },
+      {
+        "Recipe Name": "Chicken & Rice",
+        "Serving Qty": 1,
+        "Calories (kcal)": 520,
+        "Protein (g)": 48,
+        "Fat (g)": 11,
+        "Carbs (g)": 56,
+      },
+      {
+        "Recipe Name": "ラーメン",
+        "Serving Qty": 1,
+        "Calories (kcal)": 600,
+        "Protein (g)": 25,
+        "Fat (g)": 18,
+        "Carbs (g)": 80,
+      },
+      {
+        "Recipe Name": "寿司",
+        "Serving Qty": 1,
+        "Calories (kcal)": 450,
+        "Protein (g)": 22,
+        "Fat (g)": 8,
+        "Carbs (g)": 70,
+      },
+      {
+        "Recipe Name": `${longPrefix} one`,
+        "Serving Qty": 1,
+        "Calories (kcal)": 300,
+        "Protein (g)": 20,
+        "Fat (g)": 5,
+        "Carbs (g)": 40,
+      },
+      {
+        "Recipe Name": `${longPrefix} two`,
+        "Serving Qty": 1,
+        "Calories (kcal)": 310,
+        "Protein (g)": 21,
+        "Fat (g)": 6,
+        "Carbs (g)": 41,
+      },
+      {
+        "Recipe Name": "Negative Cal Recipe",
+        "Serving Qty": 1,
+        "Calories (kcal)": -100,
+        "Protein (g)": 10,
+        "Fat (g)": 5,
+        "Carbs (g)": 10,
+      },
+    ]);
+    XLSX.utils.book_append_sheet(wb, recipesSheet, "Recipes");
+
+    const customFoodsSheet = XLSX.utils.json_to_sheet([
+      {
+        "Food Name": "Negative Fat Custom",
+        "Calories (kcal)": 200,
+        "Protein (g)": 15,
+        "Carbs (g)": 20,
+        "Fat (g)": -4,
+      },
+      {
+        "Food Name": "Valid Custom Clamped",
+        "Calories (kcal)": 150,
+        "Protein (g)": 10,
+        "Carbs (g)": 15,
+        "Fat (g)": 5,
+        "Fiber (g)": -2,
+        "Sodium (mg)": -10,
+        "Saturated Fat (g)": -0.5,
+        "Sugars (g)": -1,
+      },
+    ]);
+    XLSX.utils.book_append_sheet(wb, customFoodsSheet, "Custom Foods");
+
+    const xlsxBytes = new Uint8Array(
+      XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer,
+    );
+    const parsed1 = parseMacroFactorWorkbook(xlsxBytes, "test.xlsx");
+    const parsed2 = parseMacroFactorWorkbook(xlsxBytes, "test.xlsx");
+
+    // 6 valid recipes + 1 valid custom food (2 negative-macro rows skipped)
+    expect(parsed1.savedMeals).toHaveLength(7);
+    // All IDs unique and deterministic across re-imports
+    expect(new Set(parsed1.savedMeals.map((m) => m.id)).size).toBe(7);
+    expect(parsed1.savedMeals.map((m) => m.id)).toEqual(parsed2.savedMeals.map((m) => m.id));
+
+    const chickenPlus = parsed1.savedMeals.find((m) => m.name === "Chicken + Rice");
+    expect(chickenPlus).toMatchObject({
+      fiberGrams: 0,
+      sodiumMg: null,
+      saturatedFatGrams: null,
+      sugarGrams: null,
+    });
+    const customClamped = parsed1.savedMeals.find((m) => m.name === "Valid Custom Clamped");
+    expect(customClamped).toMatchObject({
+      fiberGrams: 0,
+      sodiumMg: null,
+      saturatedFatGrams: null,
+      sugarGrams: null,
+    });
+  });
+
+  it("escapes SQL LIKE wildcards in log_saved_meal substring lookup", async () => {
+    const env = createTestEnv();
+    const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+
+    const callTool = async (name: string, args: Record<string, unknown>) => {
+      const res = await invoke(env, "/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: args },
+        }),
+      });
+      return (await res.json()) as {
+        result: { isError?: boolean; structuredContent?: Record<string, unknown> };
+      };
+    };
+
+    await callTool("save_meal", {
+      name: "Plain Oats",
+      calories: 300,
+      proteinGrams: 10,
+      carbsGrams: 54,
+      fatGrams: 5,
+    });
+    await callTool("save_meal", {
+      name: "Organic 2% Milk",
+      calories: 120,
+      proteinGrams: 8,
+      carbsGrams: 12,
+      fatGrams: 5,
+    });
+
+    // "%" must NOT wildcard-match "Plain Oats" (or anything without literal "%")
+    // Note: "Organic 2% Milk" does contain "%", so first delete it and verify "%" fails to match "Plain Oats"
+    await callTool("delete_saved_meal", { name: "Organic 2% Milk" });
+    const pctNoMatch = await callTool("log_saved_meal", { name: "%", date: "2026-12-02" });
+    expect(pctNoMatch.result.isError).toBe(true);
+
+    // Underscore "_" must NOT wildcard-match "Plain Oats"
+    const underscoreNoMatch = await callTool("log_saved_meal", {
+      name: "Plain_Oats",
+      date: "2026-12-02",
+    });
+    expect(underscoreNoMatch.result.isError).toBe(true);
+
+    // Literal "2% Milk" matches "Organic 2% Milk"
+    await callTool("save_meal", {
+      name: "Organic 2% Milk",
+      calories: 120,
+      proteinGrams: 8,
+      carbsGrams: 12,
+      fatGrams: 5,
+    });
+    const literalMatch = await callTool("log_saved_meal", {
+      name: "2% Milk",
+      date: "2026-12-02",
+    });
+    expect(literalMatch.result.isError).toBeFalsy();
+    expect((literalMatch.result.structuredContent?.meal as { name: string }).name).toBe(
+      "Organic 2% Milk",
+    );
+  });
+
+  it("computes calorieDeltaVsTarget using only intake days that have a configured target", async () => {
+    const env = createTestEnv();
+    const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env, DEFAULT_USER);
+
+    // Configure target ONLY for Monday (dow=0: 2000 kcal), leaving Tuesday (dow=1) without a target
+    await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "update_targets_and_expenditure",
+          arguments: {
+            targets: [
+              { dayOfWeek: 0, calories: 2000, proteinGrams: 160, carbsGrams: 200, fatGrams: 60 },
+            ],
+          },
+        },
+      }),
+    });
+
+    // Log intake on both Monday (1800 kcal) and Tuesday (2200 kcal)
+    await invoke(env, "/api/sync/health-connect", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        nutrition: [
+          {
+            hcRecordId: "partial-mon-1",
+            date: "2026-11-30",
+            startTime: "2026-11-30T19:00:00Z",
+            name: "Mon Meal",
+            calories: 1800,
+            proteinGrams: 150,
+            carbsGrams: 180,
+            fatGrams: 50,
+          },
+          {
+            hcRecordId: "partial-tue-1",
+            date: "2026-12-01",
+            startTime: "2026-12-01T19:00:00Z",
+            name: "Tue Meal",
+            calories: 2200,
+            proteinGrams: 170,
+            carbsGrams: 220,
+            fatGrams: 65,
+          },
+        ],
+        weights: [],
+      }),
+    });
+
+    const res = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "get_weekly_adherence",
+          arguments: { weekStartDate: "2026-11-30" },
+        },
+      }),
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      result: {
+        structuredContent: {
+          daysWithIntake: number;
+          totalCaloriesConsumed: number;
+          totalCaloriesTarget: number | null;
+          calorieDeltaVsTarget: number | null;
+        };
+      };
+    };
+    const data = json.result.structuredContent;
+    expect(data.daysWithIntake).toBe(2);
+    expect(data.totalCaloriesConsumed).toBe(4000);
+    expect(data.totalCaloriesTarget).toBe(2000);
+    // Only Monday has both intake (1800) and target (2000) -> delta is -200, NOT +2000
+    expect(data.calorieDeltaVsTarget).toBe(-200);
+  });
 });
