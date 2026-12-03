@@ -661,12 +661,12 @@ private fun McpConnectionCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "• Claude: Settings → Connectors → Add custom connector → paste URL → Connect.",
+                        text = "• Claude (claude.ai): Customize → Connectors (or Settings → Connectors) → Add custom connector → paste URL → Continue.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "• ChatGPT: Settings → Apps & Connectors (Developer Mode) → Create → paste URL.",
+                        text = "• ChatGPT (chatgpt.com): Enable Developer Mode in Settings → Advanced, then Apps / Connectors → Create → paste URL → OAuth.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
