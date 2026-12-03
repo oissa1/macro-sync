@@ -386,4 +386,85 @@ class SyncModelsTest {
         val withoutUser = FlexibleParsers.parseStatusSummary(withoutUserRaw)
         assertNull(withoutUser.user)
     }
+
+    @Test
+    fun syncResponse_parsesDeleteAndUpdateNutritionPendingWrites() {
+        val raw = """
+            {
+              "ok": true,
+              "upsertedNutrition": 0,
+              "upsertedWeights": 0,
+              "pendingWrites": [
+                {
+                  "id": "pw-del-1",
+                  "kind": "delete_nutrition",
+                  "payload": {
+                    "hcRecordId": "hc-old-123"
+                  },
+                  "createdAt": "2026-12-02T17:00:00Z"
+                },
+                {
+                  "id": "pw-del-2",
+                  "kind": "delete_nutrition",
+                  "payload": "{\"hc_record_id\": \"hc-old-456\"}",
+                  "createdAt": "2026-12-02T17:01:00Z"
+                },
+                {
+                  "id": "pw-upd-1",
+                  "kind": "update_nutrition",
+                  "payload": {
+                    "hcRecordId": "hc-old-789",
+                    "date": "2026-12-02",
+                    "startTime": "2026-12-02T18:00:00Z",
+                    "endTime": "2026-12-02T18:20:00Z",
+                    "name": "Grilled Salmon",
+                    "mealType": "dinner",
+                    "calories": 520.0,
+                    "proteinGrams": 46.0,
+                    "carbsGrams": 12.5,
+                    "fatGrams": 30.0,
+                    "fiberGrams": 2.5
+                  },
+                  "createdAt": "2026-12-02T18:25:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val response = AppJson.decodeFromString<HealthConnectSyncResponse>(raw)
+        assertEquals(3, response.pendingWrites.size)
+
+        val deleteObj = FlexibleParsers.parsePendingDeleteNutrition(response.pendingWrites[0].payload)
+        assertEquals("hc-old-123", deleteObj.hcRecordId)
+
+        val deleteJsonStr = FlexibleParsers.parsePendingDeleteNutrition(response.pendingWrites[1].payload)
+        assertEquals("hc-old-456", deleteJsonStr.hcRecordId)
+
+        val updateObj = FlexibleParsers.parsePendingUpdateNutrition(response.pendingWrites[2].payload)
+        assertEquals("hc-old-789", updateObj.hcRecordId)
+        assertEquals("2026-12-02", updateObj.date)
+        assertEquals("2026-12-02T18:00:00Z", updateObj.startTime)
+        assertEquals("2026-12-02T18:20:00Z", updateObj.endTime)
+        assertEquals("Grilled Salmon", updateObj.name)
+        assertEquals("dinner", updateObj.mealType)
+        assertEquals(520.0, updateObj.calories, 0.001)
+        assertEquals(46.0, updateObj.proteinGrams, 0.001)
+        assertEquals(12.5, updateObj.carbsGrams, 0.001)
+        assertEquals(30.0, updateObj.fatGrams, 0.001)
+        assertEquals(2.5, updateObj.fiberGrams, 0.001)
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun parsePendingDeleteNutrition_throwsWhenHcRecordIdMissing() {
+        val raw = """{"id":"pw-bad","kind":"delete_nutrition","payload":{}}"""
+        val dto = AppJson.decodeFromString<com.omarissa.macrosync.data.PendingWriteDto>(raw)
+        FlexibleParsers.parsePendingDeleteNutrition(dto.payload)
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun parsePendingUpdateNutrition_throwsWhenHcRecordIdMissing() {
+        val raw = """{"id":"pw-bad","kind":"update_nutrition","payload":{"name":"Oats","calories":300}}"""
+        val dto = AppJson.decodeFromString<com.omarissa.macrosync.data.PendingWriteDto>(raw)
+        FlexibleParsers.parsePendingUpdateNutrition(dto.payload)
+    }
 }

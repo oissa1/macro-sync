@@ -14,7 +14,9 @@ import type {
   DailyTargetRow,
   DeviceAuthContext,
   ExpenditureRow,
+  PendingDeleteNutritionPayload,
   PendingNutritionPayload,
+  PendingUpdateNutritionPayload,
   PendingWeightPayload,
   PendingWriteRow,
   WeightEntryRow,
@@ -467,7 +469,7 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
     const hcRecordId =
       typeof item.hcRecordId === "string" && item.hcRecordId.trim() ? item.hcRecordId.trim() : null;
 
-    if (item.status === "applied" && hcRecordId) {
+    if (item.status === "applied") {
       const pendingRow = await env.DB.prepare(
         "SELECT kind, payload_json FROM pending_writes WHERE id = ? AND user_id = ? AND status = 'pending'",
       )
@@ -476,7 +478,7 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
 
       if (pendingRow) {
         try {
-          if (pendingRow.kind === "nutrition") {
+          if (pendingRow.kind === "nutrition" && hcRecordId) {
             const payload = JSON.parse(pendingRow.payload_json) as PendingNutritionPayload;
             if (
               typeof payload.date === "string" &&
@@ -517,7 +519,7 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
                 ),
               );
             }
-          } else if (pendingRow.kind === "weight") {
+          } else if (pendingRow.kind === "weight" && hcRecordId) {
             const payload = JSON.parse(pendingRow.payload_json) as PendingWeightPayload;
             if (
               typeof payload.date === "string" &&
@@ -542,6 +544,76 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
                   nowIso,
                 ),
               );
+            }
+          } else if (pendingRow.kind === "delete_nutrition") {
+            const payload = JSON.parse(pendingRow.payload_json) as PendingDeleteNutritionPayload;
+            const targetId =
+              typeof payload.hcRecordId === "string" && payload.hcRecordId.trim()
+                ? payload.hcRecordId.trim()
+                : hcRecordId;
+            if (targetId) {
+              statements.push(
+                env.DB.prepare(
+                  "UPDATE nutrition_entries SET deleted = 1, updated_at = ? WHERE user_id = ? AND id = ?",
+                ).bind(nowIso, userId, targetId),
+              );
+            }
+          } else if (pendingRow.kind === "update_nutrition") {
+            const payload = JSON.parse(pendingRow.payload_json) as PendingUpdateNutritionPayload;
+            const oldHcRecordId =
+              typeof payload.hcRecordId === "string" && payload.hcRecordId.trim()
+                ? payload.hcRecordId.trim()
+                : null;
+            if (hcRecordId && oldHcRecordId && hcRecordId !== oldHcRecordId) {
+              statements.push(
+                env.DB.prepare(
+                  "UPDATE nutrition_entries SET deleted = 1, updated_at = ? WHERE user_id = ? AND id = ?",
+                ).bind(nowIso, userId, oldHcRecordId),
+              );
+              if (
+                typeof payload.date === "string" &&
+                isValidDateString(payload.date) &&
+                typeof payload.startTime === "string" &&
+                payload.startTime.trim() &&
+                isFiniteNumber(payload.calories) &&
+                isFiniteNumber(payload.proteinGrams) &&
+                isFiniteNumber(payload.carbsGrams) &&
+                isFiniteNumber(payload.fatGrams)
+              ) {
+                const normalizedName =
+                  typeof payload.name === "string" && payload.name.trim()
+                    ? payload.name.trim()
+                    : "Food Entry";
+                const fiber = isFiniteNumber(payload.fiberGrams) ? payload.fiberGrams : 0;
+                const endTime =
+                  typeof payload.endTime === "string" && payload.endTime.trim()
+                    ? payload.endTime.trim()
+                    : null;
+                statements.push(
+                  env.DB.prepare(
+                    `INSERT INTO nutrition_entries
+                      (user_id, id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, source_app, deleted, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'macro-sync-pending', 0, ?)
+                     ON CONFLICT(user_id, id) DO NOTHING`,
+                  ).bind(
+                    userId,
+                    hcRecordId,
+                    payload.date,
+                    payload.startTime.trim(),
+                    endTime,
+                    normalizedName,
+                    typeof payload.mealType === "string" && payload.mealType.trim()
+                      ? payload.mealType.trim()
+                      : null,
+                    payload.calories,
+                    payload.proteinGrams,
+                    payload.carbsGrams,
+                    payload.fatGrams,
+                    fiber,
+                    nowIso,
+                  ),
+                );
+              }
             }
           }
         } catch {

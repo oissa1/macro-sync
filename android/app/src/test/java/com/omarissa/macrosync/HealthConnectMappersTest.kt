@@ -6,6 +6,7 @@ import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Mass
 import com.omarissa.macrosync.data.PendingNutritionPayload
+import com.omarissa.macrosync.data.PendingUpdateNutritionPayload
 import com.omarissa.macrosync.data.PendingWeightPayload
 import com.omarissa.macrosync.health.HealthConnectMappers
 import org.junit.Assert.assertEquals
@@ -163,5 +164,40 @@ class HealthConnectMappersTest {
             zoneId = ZoneId.of("UTC")
         )
         assertEquals(Instant.parse("2026-12-02T05:30:00Z"), weightRecord.time)
+    }
+
+    @Test
+    fun pendingUpdateNutritionToRecord_mapsUpdatedFieldsAndTimestamps() {
+        val payload = PendingUpdateNutritionPayload(
+            hcRecordId = "hc-old-1",
+            date = "2026-12-02",
+            startTime = "2026-12-02T19:00:00Z",
+            endTime = "2026-12-02T19:30:00Z",
+            name = "Steak and Potatoes",
+            mealType = "dinner",
+            calories = 780.0,
+            proteinGrams = 58.0,
+            carbsGrams = 54.0,
+            fatGrams = 34.0,
+            fiberGrams = 5.5
+        )
+
+        val record = HealthConnectMappers.pendingUpdateNutritionToRecord(
+            payload = payload,
+            clientRecordId = "macrosync-nutrition-pw-upd-1",
+            zoneId = ZoneId.of("America/Los_Angeles")
+        )
+
+        assertEquals("Steak and Potatoes", record.name)
+        assertEquals(MealType.MEAL_TYPE_DINNER, record.mealType)
+        assertEquals("macrosync-nutrition-pw-upd-1", record.metadata.clientRecordId)
+        assertNotNull(record.energy)
+        assertEquals(780.0, record.energy!!.inKilocalories, 0.001)
+        assertEquals(58.0, record.protein!!.inGrams, 0.001)
+        assertEquals(54.0, record.totalCarbohydrate!!.inGrams, 0.001)
+        assertEquals(34.0, record.totalFat!!.inGrams, 0.001)
+        assertEquals(5.5, record.dietaryFiber!!.inGrams, 0.001)
+        assertEquals(Instant.parse("2026-12-02T19:00:00Z"), record.startTime)
+        assertEquals(Instant.parse("2026-12-02T19:30:00Z"), record.endTime)
     }
 }

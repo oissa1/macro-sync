@@ -94,6 +94,26 @@ data class PendingWeightPayload(
 )
 
 @Serializable
+data class PendingDeleteNutritionPayload(
+    val hcRecordId: String
+)
+
+@Serializable
+data class PendingUpdateNutritionPayload(
+    val hcRecordId: String,
+    val name: String? = null,
+    val mealType: String = "unknown",
+    val calories: Double = 0.0,
+    val proteinGrams: Double = 0.0,
+    val carbsGrams: Double = 0.0,
+    val fatGrams: Double = 0.0,
+    val fiberGrams: Double = 0.0,
+    val startTime: String? = null,
+    val endTime: String? = null,
+    val date: String? = null
+)
+
+@Serializable
 data class SyncAckRequest(
     val results: List<SyncAckItemDto>
 )
@@ -207,6 +227,33 @@ object FlexibleParsers {
             weightKg = kg,
             recordedAt = obj.firstString("recordedAt", "recorded_at", "time", "timestamp"),
             date = obj.firstString("date")
+        )
+    }
+
+    fun parsePendingDeleteNutrition(element: JsonElement): PendingDeleteNutritionPayload {
+        val obj = parsePendingWriteObject(element)
+        val hcRecordId = obj.firstString("hcRecordId", "hc_record_id")
+            ?: error("Missing hcRecordId in pending delete_nutrition payload")
+        return PendingDeleteNutritionPayload(hcRecordId = hcRecordId)
+    }
+
+    fun parsePendingUpdateNutrition(element: JsonElement): PendingUpdateNutritionPayload {
+        val obj = parsePendingWriteObject(element)
+        val hcRecordId = obj.firstString("hcRecordId", "hc_record_id")
+            ?: error("Missing hcRecordId in pending update_nutrition payload")
+        val nutrition = parsePendingNutrition(obj)
+        return PendingUpdateNutritionPayload(
+            hcRecordId = hcRecordId,
+            name = nutrition.name,
+            mealType = nutrition.mealType,
+            calories = nutrition.calories,
+            proteinGrams = nutrition.proteinGrams,
+            carbsGrams = nutrition.carbsGrams,
+            fatGrams = nutrition.fatGrams,
+            fiberGrams = nutrition.fiberGrams,
+            startTime = nutrition.startTime,
+            endTime = nutrition.endTime,
+            date = nutrition.date
         )
     }
 

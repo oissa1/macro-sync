@@ -1758,3 +1758,430 @@ describe("Security & Correctness Regression Tests", () => {
     expect(errJson.error).toBe("invalid_scope");
   });
 });
+
+describe("MCP delete_food & edit_food Tools + Sync Ack", () => {
+  it("cancels a pending write via delete_food (with or without pending_ prefix)", async () => {
+    const env = createTestEnv();
+    const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env);
+
+    const callMcp = async (toolName: string, args: Record<string, unknown>) => {
+      const res = await invoke(env, "/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: toolName, arguments: args },
+        }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as {
+        result: { isError?: boolean; structuredContent?: Record<string, unknown>; content?: Array<{ text: string }> };
+      };
+    };
+
+    const logRes = await callMcp("log_food", {
+      name: "Protein Bar",
+      calories: 210,
+      proteinGrams: 20,
+      carbsGrams: 22,
+      fatGrams: 7,
+      date: "2026-12-02",
+      time: "10:00",
+    });
+    const pendingId = logRes.result.structuredContent!.pendingWriteId as string;
+    expect(pendingId).toBeTruthy();
+
+    // Cancel using pending_<uuid> prefix
+    const delRes = await callMcp("delete_food", { id: `pending_${pendingId}` });
+    expect(delRes.result.isError).not.toBe(true);
+    const delContent = delRes.result.structuredContent as {
+      status: string;
+      id: string;
+      updatedTodaySummary: { consumed: { calories: number }; pendingMealCount: number; meals: unknown[] };
+    };
+    expect(delContent.status).toBe("cancelled_pending");
+    expect(delContent.id).toBe(pendingId);
+    expect(delContent.updatedTodaySummary.consumed.calories).toBe(0);
+    expect(delContent.updatedTodaySummary.pendingMealCount).toBe(0);
+    expect(delContent.updatedTodaySummary.meals).toHaveLength(0);
+
+    // Android sync should receive 0 pending writes
+    const syncRes = await invoke(env, "/api/sync/health-connect", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ nutrition: [], weights: [] }),
+    });
+    const syncJson = (await syncRes.json()) as { pendingWrites: unknown[] };
+    expect(syncJson.pendingWrites).toHaveLength(0);
+
+    // Deleting again should return a validation error (Food entry not found.)
+    const notFoundRes = await callMcp("delete_food", { id: pendingId });
+    expect(notFoundRes.result.isError).toBe(true);
+    expect(notFoundRes.result.content?.[0]?.text).toContain("Food entry not found.");
+  });
+
+  it("queues delete_nutrition for a synced entry via delete_food and processes ack", async () => {
+    const env = createTestEnv();
+    const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env);
+
+    // Seed a synced entry via /api/sync/health-connect
+    const seedRes = await invoke(env, "/api/sync/health-connect", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        nutrition: [
+          {
+            hcRecordId: "hc-del-target-1",
+            date: "2026-12-02",
+            startTime: "2026-12-02T16:00:00Z",
+            name: "Turkey Wrap",
+            mealType: "lunch",
+            calories: 480,
+            proteinGrams: 38,
+            carbsGrams: 44,
+            fatGrams: 16,
+            fiberGrams: 5,
+            sourceApp: "com.macrosync.companion",
+          },
+        ],
+      }),
+    });
+    expect(seedRes.status).toBe(200);
+
+    // Call delete_food
+    const delRes = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "delete_food", arguments: { id: "hc-del-target-1" } },
+      }),
+    });
+    expect(delRes.status).toBe(200);
+    const delJson = (await delRes.json()) as {
+      result: {
+        structuredContent: {
+          status: string;
+          id: string;
+          name: string;
+          date: string;
+          updatedDaySummary: { consumed: { calories: number }; meals: unknown[] };
+        };
+      };
+    };
+    expect(delJson.result.structuredContent.status).toBe("queued_delete");
+    expect(delJson.result.structuredContent.id).toBe("hc-del-target-1");
+    expect(delJson.result.structuredContent.name).toBe("Turkey Wrap");
+    expect(delJson.result.structuredContent.date).toBe("2026-12-02");
+    expect(delJson.result.structuredContent.updatedDaySummary.consumed.calories).toBe(0);
+    expect(delJson.result.structuredContent.updatedDaySummary.meals).toHaveLength(0);
+
+    // Sync returns pending delete_nutrition write
+    const syncRes = await invoke(env, "/api/sync/health-connect", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ nutrition: [], weights: [] }),
+    });
+    const syncJson = (await syncRes.json()) as {
+      pendingWrites: Array<{ id: string; kind: string; payload: { hcRecordId: string } }>;
+    };
+    expect(syncJson.pendingWrites).toHaveLength(1);
+    expect(syncJson.pendingWrites[0]!.kind).toBe("delete_nutrition");
+    expect(syncJson.pendingWrites[0]!.payload).toEqual({ hcRecordId: "hc-del-target-1" });
+
+    // Ack delete_nutrition without needing hcRecordId in ack item
+    const ackRes = await invoke(env, "/api/sync/ack", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        results: [{ id: syncJson.pendingWrites[0]!.id, status: "applied" }],
+      }),
+    });
+    expect(ackRes.status).toBe(200);
+
+    const row = await env.DB.prepare("SELECT deleted FROM nutrition_entries WHERE id = ?")
+      .bind("hc-del-target-1")
+      .first<{ deleted: number }>();
+    expect(row).toEqual({ deleted: 1 });
+
+    const pendingRow = await env.DB.prepare("SELECT status FROM pending_writes WHERE id = ?")
+      .bind(syncJson.pendingWrites[0]!.id)
+      .first<{ status: string }>();
+    expect(pendingRow).toEqual({ status: "applied" });
+  });
+
+  it("edits a pending write in place via edit_food and updates day summary", async () => {
+    const env = createTestEnv();
+    const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env);
+
+    const callMcp = async (toolName: string, args: Record<string, unknown>) => {
+      const res = await invoke(env, "/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: toolName, arguments: args },
+        }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as {
+        result: { structuredContent: Record<string, unknown> };
+      };
+    };
+
+    const logRes = await callMcp("log_food", {
+      name: "Oatmeal",
+      calories: 300,
+      proteinGrams: 10,
+      carbsGrams: 50,
+      fatGrams: 6,
+      fiberGrams: 4,
+      mealType: "breakfast",
+      date: "2026-12-02",
+      time: "08:00",
+    });
+    const pendingId = logRes.result.structuredContent.pendingWriteId as string;
+
+    const editRes = await callMcp("edit_food", {
+      id: `pending_${pendingId}`,
+      name: "Protein Oatmeal",
+      calories: 420,
+      proteinGrams: 35,
+    });
+    const editContent = editRes.result.structuredContent as {
+      status: string;
+      id: string;
+      entry: { name: string; calories: number; proteinGrams: number; carbsGrams: number; fatGrams: number };
+      updatedDaySummary: { consumed: { calories: number; proteinGrams: number } };
+    };
+    expect(editContent.status).toBe("updated_pending");
+    expect(editContent.id).toBe(pendingId);
+    expect(editContent.entry.name).toBe("Protein Oatmeal");
+    expect(editContent.entry.calories).toBe(420);
+    expect(editContent.entry.proteinGrams).toBe(35);
+    expect(editContent.entry.carbsGrams).toBe(50);
+    expect(editContent.entry.fatGrams).toBe(6);
+    expect(editContent.updatedDaySummary.consumed.calories).toBe(420);
+    expect(editContent.updatedDaySummary.consumed.proteinGrams).toBe(35);
+
+    // Sync receives the updated pending nutrition payload
+    const syncRes = await invoke(env, "/api/sync/health-connect", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ nutrition: [], weights: [] }),
+    });
+    const syncJson = (await syncRes.json()) as {
+      pendingWrites: Array<{ id: string; kind: string; payload: { name: string; calories: number; proteinGrams: number } }>;
+    };
+    expect(syncJson.pendingWrites).toHaveLength(1);
+    expect(syncJson.pendingWrites[0]!.kind).toBe("nutrition");
+    expect(syncJson.pendingWrites[0]!.payload.name).toBe("Protein Oatmeal");
+    expect(syncJson.pendingWrites[0]!.payload.calories).toBe(420);
+    expect(syncJson.pendingWrites[0]!.payload.proteinGrams).toBe(35);
+  });
+
+  it("queues update_nutrition for a synced entry via edit_food and reconciles new hcRecordId on ack", async () => {
+    const env = createTestEnv();
+    const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env);
+
+    // Seed synced entry
+    await invoke(env, "/api/sync/health-connect", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        nutrition: [
+          {
+            hcRecordId: "hc-edit-old-1",
+            date: "2026-12-02",
+            startTime: "2026-12-02T18:00:00Z",
+            endTime: "2026-12-02T18:15:00Z",
+            name: "Chicken Bowl",
+            mealType: "dinner",
+            calories: 600,
+            proteinGrams: 50,
+            carbsGrams: 60,
+            fatGrams: 15,
+            fiberGrams: 6,
+            sourceApp: "com.macrosync.companion",
+          },
+        ],
+      }),
+    });
+
+    // Edit synced entry
+    const editRes = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "edit_food",
+          arguments: {
+            id: "hc-edit-old-1",
+            name: "Double Chicken Bowl",
+            calories: 820,
+            proteinGrams: 85,
+          },
+        },
+      }),
+    });
+    expect(editRes.status).toBe(200);
+    const editJson = (await editRes.json()) as {
+      result: {
+        structuredContent: {
+          status: string;
+          id: string;
+          entry: {
+            hcRecordId: string;
+            name: string;
+            calories: number;
+            proteinGrams: number;
+            carbsGrams: number;
+            fatGrams: number;
+            fiberGrams: number;
+            mealType: string;
+          };
+          updatedDaySummary: { consumed: { calories: number; proteinGrams: number } };
+        };
+      };
+    };
+    expect(editJson.result.structuredContent.status).toBe("queued_update");
+    expect(editJson.result.structuredContent.id).toBe("hc-edit-old-1");
+    expect(editJson.result.structuredContent.entry.name).toBe("Double Chicken Bowl");
+    expect(editJson.result.structuredContent.entry.calories).toBe(820);
+    expect(editJson.result.structuredContent.entry.proteinGrams).toBe(85);
+    expect(editJson.result.structuredContent.entry.carbsGrams).toBe(60);
+    expect(editJson.result.structuredContent.updatedDaySummary.consumed.calories).toBe(820);
+    expect(editJson.result.structuredContent.updatedDaySummary.consumed.proteinGrams).toBe(85);
+
+    // Sync returns pending update_nutrition write
+    const syncRes = await invoke(env, "/api/sync/health-connect", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ nutrition: [], weights: [] }),
+    });
+    const syncJson = (await syncRes.json()) as {
+      pendingWrites: Array<{
+        id: string;
+        kind: string;
+        payload: { hcRecordId: string; name: string; calories: number; proteinGrams: number; endTime?: string };
+      }>;
+    };
+    expect(syncJson.pendingWrites).toHaveLength(1);
+    expect(syncJson.pendingWrites[0]!.kind).toBe("update_nutrition");
+    expect(syncJson.pendingWrites[0]!.payload.hcRecordId).toBe("hc-edit-old-1");
+    expect(syncJson.pendingWrites[0]!.payload.name).toBe("Double Chicken Bowl");
+    expect(syncJson.pendingWrites[0]!.payload.calories).toBe(820);
+    expect(syncJson.pendingWrites[0]!.payload.endTime).toBe("2026-12-02T18:15:00Z");
+
+    // Ack with a replacement hcRecordId (Health Connect delete+insert returns new ID)
+    const ackRes = await invoke(env, "/api/sync/ack", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        results: [
+          {
+            id: syncJson.pendingWrites[0]!.id,
+            status: "applied",
+            hcRecordId: "hc-edit-new-2",
+          },
+        ],
+      }),
+    });
+    expect(ackRes.status).toBe(200);
+
+    // Old record should be deleted = 1, new record should exist with deleted = 0 and updated macros
+    const oldRow = await env.DB.prepare("SELECT deleted FROM nutrition_entries WHERE id = ?")
+      .bind("hc-edit-old-1")
+      .first<{ deleted: number }>();
+    expect(oldRow).toEqual({ deleted: 1 });
+
+    const newRow = await env.DB.prepare(
+      "SELECT name, calories, protein_g, carbs_g, fat_g, deleted FROM nutrition_entries WHERE id = ?",
+    )
+      .bind("hc-edit-new-2")
+      .first<{ name: string; calories: number; protein_g: number; carbs_g: number; fat_g: number; deleted: number }>();
+    expect(newRow).toEqual({
+      name: "Double Chicken Bowl",
+      calories: 820,
+      protein_g: 85,
+      carbs_g: 60,
+      fat_g: 15,
+      deleted: 0,
+    });
+  });
+
+  it("enforces macros:write scope on delete_food and edit_food", async () => {
+    const env = createTestEnv();
+    const { accessToken } = await performOAuthFlow(env, "macros:read");
+
+    for (const [toolName, toolArgs] of [
+      ["delete_food", { id: "any-id" }],
+      ["edit_food", { id: "any-id", calories: 500 }],
+    ] as const) {
+      const res = await invoke(env, "/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: toolName, arguments: toolArgs },
+        }),
+      });
+      expect(res.status).toBe(403);
+      expect(res.headers.get("WWW-Authenticate")).toContain('error="insufficient_scope"');
+    }
+  });
+});

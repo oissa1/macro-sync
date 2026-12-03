@@ -105,6 +105,14 @@ class HealthConnectHelper(private val context: Context) {
         return response.recordIdsList.firstOrNull()
     }
 
+    suspend fun deleteNutrition(hcRecordId: String) {
+        getClient().deleteRecords(
+            recordType = NutritionRecord::class,
+            recordIdsList = listOf(hcRecordId),
+            clientRecordIdsList = emptyList()
+        )
+    }
+
     suspend fun insertWeight(record: WeightRecord): String? {
         val response = getClient().insertRecords(listOf(record))
         return response.recordIdsList.firstOrNull()

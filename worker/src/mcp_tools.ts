@@ -12,7 +12,9 @@ import type {
   DailyTargetRow,
   ExpenditureRow,
   NutritionEntryRow,
+  PendingDeleteNutritionPayload,
   PendingNutritionPayload,
+  PendingUpdateNutritionPayload,
   PendingWeightPayload,
   PendingWriteRow,
   WeightEntryRow,
@@ -175,6 +177,61 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         date: { type: "string", description: "Optional date (YYYY-MM-DD). Defaults to today." },
         time: { type: "string", description: "Optional time (HH:MM or HH:MM:SS)." },
+      },
+    },
+  },
+  {
+    name: "delete_food",
+    title: "Delete Food Entry",
+    description:
+      "Deletes a food entry queued or logged via MacroSync (using an ID from get_food_log, get_today_summary, or log_food). Android Health Connect only allows MacroSync to delete records that MacroSync itself wrote; records created directly inside MacroFactor must be deleted in MacroFactor.",
+    scope: "macros:write",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id"],
+      properties: {
+        id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 200,
+          description:
+            "The food entry ID from get_food_log, get_today_summary, or log_food (pending write ID or synced Health Connect record ID).",
+        },
+      },
+    },
+  },
+  {
+    name: "edit_food",
+    title: "Edit Food Entry",
+    description:
+      "Edits a food entry queued or logged via MacroSync (using an ID from get_food_log, get_today_summary, or log_food). Android Health Connect only allows MacroSync to update records that MacroSync itself wrote; records created directly inside MacroFactor must be edited in MacroFactor.",
+    scope: "macros:write",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id"],
+      properties: {
+        id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 200,
+          description:
+            "The food entry ID from get_food_log, get_today_summary, or log_food (pending write ID or synced Health Connect record ID).",
+        },
+        name: { type: "string", minLength: 1, maxLength: 200, description: "Updated name of the food or meal." },
+        calories: { type: "number", minimum: 0, maximum: 20000, description: "Updated calories (kcal)." },
+        proteinGrams: { type: "number", minimum: 0, maximum: 2000, description: "Updated protein in grams." },
+        carbsGrams: { type: "number", minimum: 0, maximum: 5000, description: "Updated carbohydrates in grams." },
+        fatGrams: { type: "number", minimum: 0, maximum: 2000, description: "Updated fat in grams." },
+        fiberGrams: { type: "number", minimum: 0, maximum: 500, description: "Updated fiber in grams." },
+        mealType: {
+          type: "string",
+          enum: ["breakfast", "lunch", "dinner", "snack", "unknown"],
+          description: "Updated meal category.",
+        },
       },
     },
   },
@@ -880,6 +937,245 @@ export async function dispatchTool(
           target: updatedSummary.target,
           remaining: updatedSummary.remaining,
         },
+      };
+    }
+
+    case "delete_food": {
+      const rawId = String(args.id).trim();
+      if (!rawId) {
+        throw new ToolValidationError("id must not be empty.");
+      }
+      const strippedId = rawId.startsWith("pending_") ? rawId.slice("pending_".length) : rawId;
+      const nowIso = new Date().toISOString();
+      const timezone = await getUserTimezone(env.DB, env, userId);
+
+      const pendingRow = await env.DB.prepare(
+        `SELECT id, payload_json
+         FROM pending_writes
+         WHERE user_id = ? AND (id = ? OR id = ?) AND kind = 'nutrition' AND status = 'pending'`,
+      )
+        .bind(userId, rawId, strippedId)
+        .first<Pick<PendingWriteRow, "id" | "payload_json">>();
+
+      if (pendingRow) {
+        await env.DB.prepare(
+          `UPDATE pending_writes
+           SET status = 'applied', updated_at = ?
+           WHERE user_id = ? AND id = ? AND status = 'pending'`,
+        )
+          .bind(nowIso, userId, pendingRow.id)
+          .run();
+
+        let targetDate = formatDateInTimezone(new Date(), timezone);
+        try {
+          const parsed = JSON.parse(pendingRow.payload_json) as Partial<PendingNutritionPayload>;
+          if (typeof parsed.date === "string" && isValidDateString(parsed.date)) {
+            targetDate = parsed.date;
+          }
+        } catch {
+          // fallback to today
+        }
+
+        logInfo("mcp_delete_food_cancelled_pending", { userId, id: pendingRow.id, date: targetDate });
+        const updatedTodaySummary = await buildDaySummary(env.DB, env, userId, targetDate, timezone);
+        return {
+          status: "cancelled_pending",
+          id: pendingRow.id,
+          updatedTodaySummary,
+        };
+      }
+
+      const row = await env.DB.prepare(
+        "SELECT * FROM nutrition_entries WHERE user_id = ? AND id = ? AND deleted = 0",
+      )
+        .bind(userId, rawId)
+        .first<NutritionEntryRow>();
+
+      if (!row) {
+        throw new ToolValidationError("Food entry not found.");
+      }
+
+      const pendingDeleteId = crypto.randomUUID();
+      const deletePayload: PendingDeleteNutritionPayload = { hcRecordId: row.id };
+
+      await env.DB.batch([
+        env.DB.prepare(
+          "UPDATE nutrition_entries SET deleted = 1, updated_at = ? WHERE user_id = ? AND id = ?",
+        ).bind(nowIso, userId, row.id),
+        env.DB.prepare(
+          `INSERT INTO pending_writes (id, user_id, kind, payload_json, status, hc_record_id, error, created_at, updated_at)
+           VALUES (?, ?, 'delete_nutrition', ?, 'pending', NULL, NULL, ?, ?)`,
+        ).bind(pendingDeleteId, userId, JSON.stringify(deletePayload), nowIso, nowIso),
+      ]);
+
+      logInfo("mcp_delete_food_queued", {
+        userId,
+        id: row.id,
+        pendingWriteId: pendingDeleteId,
+        date: row.date,
+      });
+
+      const updatedDaySummary = await buildDaySummary(env.DB, env, userId, row.date, timezone);
+      return {
+        status: "queued_delete",
+        id: row.id,
+        name: row.name,
+        date: row.date,
+        updatedDaySummary,
+      };
+    }
+
+    case "edit_food": {
+      const rawId = String(args.id).trim();
+      if (!rawId) {
+        throw new ToolValidationError("id must not be empty.");
+      }
+      const hasUpdateField =
+        args.name !== undefined ||
+        args.calories !== undefined ||
+        args.proteinGrams !== undefined ||
+        args.carbsGrams !== undefined ||
+        args.fatGrams !== undefined ||
+        args.fiberGrams !== undefined ||
+        args.mealType !== undefined;
+      if (!hasUpdateField) {
+        throw new ToolValidationError(
+          "Provide at least one field to update (name, calories, proteinGrams, carbsGrams, fatGrams, fiberGrams, or mealType).",
+        );
+      }
+      if (args.name !== undefined && !String(args.name).trim()) {
+        throw new ToolValidationError("name must not be empty.");
+      }
+
+      const strippedId = rawId.startsWith("pending_") ? rawId.slice("pending_".length) : rawId;
+      const nowIso = new Date().toISOString();
+      const timezone = await getUserTimezone(env.DB, env, userId);
+
+      const pendingRow = await env.DB.prepare(
+        `SELECT id, payload_json
+         FROM pending_writes
+         WHERE user_id = ? AND (id = ? OR id = ?) AND kind = 'nutrition' AND status = 'pending'`,
+      )
+        .bind(userId, rawId, strippedId)
+        .first<Pick<PendingWriteRow, "id" | "payload_json">>();
+
+      if (pendingRow) {
+        let existingPayload: PendingNutritionPayload;
+        try {
+          existingPayload = JSON.parse(pendingRow.payload_json) as PendingNutritionPayload;
+        } catch {
+          throw new ToolValidationError("Pending food entry payload is malformed.");
+        }
+
+        const updatedPayload: PendingNutritionPayload = {
+          ...existingPayload,
+          ...(args.name !== undefined ? { name: String(args.name).trim() } : {}),
+          ...(args.calories !== undefined ? { calories: Number(args.calories) } : {}),
+          ...(args.proteinGrams !== undefined ? { proteinGrams: Number(args.proteinGrams) } : {}),
+          ...(args.carbsGrams !== undefined ? { carbsGrams: Number(args.carbsGrams) } : {}),
+          ...(args.fatGrams !== undefined ? { fatGrams: Number(args.fatGrams) } : {}),
+          ...(args.fiberGrams !== undefined ? { fiberGrams: Number(args.fiberGrams) } : {}),
+          ...(args.mealType !== undefined ? { mealType: String(args.mealType) } : {}),
+        };
+
+        await env.DB.prepare(
+          `UPDATE pending_writes
+           SET payload_json = ?, updated_at = ?
+           WHERE user_id = ? AND id = ? AND status = 'pending'`,
+        )
+          .bind(JSON.stringify(updatedPayload), nowIso, userId, pendingRow.id)
+          .run();
+
+        const targetDate = isValidDateString(updatedPayload.date)
+          ? updatedPayload.date
+          : formatDateInTimezone(new Date(), timezone);
+
+        logInfo("mcp_edit_food_updated_pending", {
+          userId,
+          id: pendingRow.id,
+          date: targetDate,
+          calories: updatedPayload.calories,
+        });
+
+        const updatedDaySummary = await buildDaySummary(env.DB, env, userId, targetDate, timezone);
+        return {
+          status: "updated_pending",
+          id: pendingRow.id,
+          entry: updatedPayload,
+          updatedDaySummary,
+        };
+      }
+
+      const row = await env.DB.prepare(
+        "SELECT * FROM nutrition_entries WHERE user_id = ? AND id = ? AND deleted = 0",
+      )
+        .bind(userId, rawId)
+        .first<NutritionEntryRow>();
+
+      if (!row) {
+        throw new ToolValidationError("Food entry not found.");
+      }
+
+      const name = args.name !== undefined ? String(args.name).trim() : row.name;
+      const calories = args.calories !== undefined ? Number(args.calories) : row.calories;
+      const proteinGrams = args.proteinGrams !== undefined ? Number(args.proteinGrams) : row.protein_g;
+      const carbsGrams = args.carbsGrams !== undefined ? Number(args.carbsGrams) : row.carbs_g;
+      const fatGrams = args.fatGrams !== undefined ? Number(args.fatGrams) : row.fat_g;
+      const fiberGrams = args.fiberGrams !== undefined ? Number(args.fiberGrams) : (row.fiber_g ?? 0);
+      const mealType = args.mealType !== undefined ? String(args.mealType) : (row.meal_type ?? undefined);
+
+      const updatePayload: PendingUpdateNutritionPayload = {
+        hcRecordId: row.id,
+        date: row.date,
+        startTime: row.start_time,
+        ...(row.end_time ? { endTime: row.end_time } : {}),
+        name,
+        ...(mealType ? { mealType } : {}),
+        calories,
+        proteinGrams,
+        carbsGrams,
+        fatGrams,
+        fiberGrams,
+      };
+
+      const pendingUpdateId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE nutrition_entries
+           SET name = ?, meal_type = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, updated_at = ?
+           WHERE user_id = ? AND id = ?`,
+        ).bind(
+          name,
+          mealType ?? null,
+          calories,
+          proteinGrams,
+          carbsGrams,
+          fatGrams,
+          fiberGrams,
+          nowIso,
+          userId,
+          row.id,
+        ),
+        env.DB.prepare(
+          `INSERT INTO pending_writes (id, user_id, kind, payload_json, status, hc_record_id, error, created_at, updated_at)
+           VALUES (?, ?, 'update_nutrition', ?, 'pending', NULL, NULL, ?, ?)`,
+        ).bind(pendingUpdateId, userId, JSON.stringify(updatePayload), nowIso, nowIso),
+      ]);
+
+      logInfo("mcp_edit_food_queued", {
+        userId,
+        id: row.id,
+        pendingWriteId: pendingUpdateId,
+        date: row.date,
+        calories,
+      });
+
+      const updatedDaySummary = await buildDaySummary(env.DB, env, userId, row.date, timezone);
+      return {
+        status: "queued_update",
+        id: row.id,
+        entry: updatePayload,
+        updatedDaySummary,
       };
     }
 

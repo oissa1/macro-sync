@@ -46,9 +46,15 @@ export interface ExpenditureRow {
   updated_at: string;
 }
 
+export type PendingWriteKind =
+  | "nutrition"
+  | "weight"
+  | "delete_nutrition"
+  | "update_nutrition";
+
 export interface PendingWriteRow {
   id: string;
-  kind: "nutrition" | "weight";
+  kind: PendingWriteKind;
   payload_json: string;
   status: "pending" | "applied" | "failed";
   hc_record_id: string | null;
@@ -67,6 +73,24 @@ export interface PendingNutritionPayload {
   mealType?: string;
   date: string;
   startTime: string;
+}
+
+export interface PendingDeleteNutritionPayload {
+  hcRecordId: string;
+}
+
+export interface PendingUpdateNutritionPayload {
+  hcRecordId: string;
+  date: string;
+  startTime: string;
+  endTime?: string;
+  name: string;
+  mealType?: string;
+  calories: number;
+  proteinGrams: number;
+  carbsGrams: number;
+  fatGrams: number;
+  fiberGrams?: number;
 }
 
 export interface PendingWeightPayload {

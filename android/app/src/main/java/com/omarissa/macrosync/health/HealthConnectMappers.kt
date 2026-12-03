@@ -8,6 +8,7 @@ import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Mass
 import com.omarissa.macrosync.data.NutritionItemDto
 import com.omarissa.macrosync.data.PendingNutritionPayload
+import com.omarissa.macrosync.data.PendingUpdateNutritionPayload
 import com.omarissa.macrosync.data.PendingWeightPayload
 import com.omarissa.macrosync.data.WeightItemDto
 import java.time.Instant
@@ -103,6 +104,31 @@ object HealthConnectMappers {
             totalCarbohydrate = payload.carbsGrams.takeIf { it > 0.0 }?.let { Mass.grams(it) },
             totalFat = payload.fatGrams.takeIf { it > 0.0 }?.let { Mass.grams(it) },
             dietaryFiber = payload.fiberGrams.takeIf { it > 0.0 }?.let { Mass.grams(it) }
+        )
+    }
+
+    fun pendingUpdateNutritionToRecord(
+        payload: PendingUpdateNutritionPayload,
+        clientRecordId: String? = null,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        now: Instant = Instant.now()
+    ): NutritionRecord {
+        return pendingNutritionToRecord(
+            payload = PendingNutritionPayload(
+                name = payload.name,
+                mealType = payload.mealType,
+                calories = payload.calories,
+                proteinGrams = payload.proteinGrams,
+                carbsGrams = payload.carbsGrams,
+                fatGrams = payload.fatGrams,
+                fiberGrams = payload.fiberGrams,
+                startTime = payload.startTime,
+                endTime = payload.endTime,
+                date = payload.date
+            ),
+            clientRecordId = clientRecordId,
+            zoneId = zoneId,
+            now = now
         )
     }
 

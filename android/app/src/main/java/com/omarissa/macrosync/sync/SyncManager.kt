@@ -177,6 +177,31 @@ class SyncManager(
                             hcRecordId = insertedId
                         )
                     }
+                    "delete_nutrition" -> {
+                        val payload = FlexibleParsers.parsePendingDeleteNutrition(item.payload)
+                        healthConnect.deleteNutrition(payload.hcRecordId)
+                        SyncAckItemDto(
+                            id = item.id,
+                            status = "applied",
+                            hcRecordId = payload.hcRecordId
+                        )
+                    }
+                    "update_nutrition" -> {
+                        val payload = FlexibleParsers.parsePendingUpdateNutrition(item.payload)
+                        healthConnect.deleteNutrition(payload.hcRecordId)
+                        val record = HealthConnectMappers.pendingUpdateNutritionToRecord(
+                            payload = payload,
+                            clientRecordId = "macrosync-nutrition-${item.id}",
+                            zoneId = zoneId,
+                            now = now
+                        )
+                        val newId = healthConnect.insertNutrition(record)
+                        SyncAckItemDto(
+                            id = item.id,
+                            status = "applied",
+                            hcRecordId = newId ?: payload.hcRecordId
+                        )
+                    }
                     else -> {
                         SyncAckItemDto(
                             id = item.id,
