@@ -139,8 +139,14 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
   const expenditureByDate = new Map<string, ParsedExpenditure>();
   const weightsByDate = new Map<string, number>();
 
-  // Track latest date per day-of-week when inferring targets from dated rows
+  // Track latest date per day-of-week when inferring targets from dated rows or versioned program sheets
   const latestTargetDateByDow = new Map<number, string>();
+  const latestProgramDateByDow = new Map<number, string>();
+  let activeWeightGoal: {
+    goalType?: string;
+    targetWeightKg?: number;
+    goalRateKgPerWeek?: number;
+  } | null = null;
 
   const mergeExp = (date: string, patch: ParsedExpenditure) => {
     const existing = expenditureByDate.get(date) ?? {};
@@ -168,19 +174,81 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
 
     const dateCol = findColumn(headers, [(h) => h === "date", (h) => h.startsWith("date ")]);
     const dayCol = findColumn(headers, [
-      (h) => h === "day" || h === "day of week" || h === "weekday",
+      (h) => h === "day" || h === "day of week" || h === "weekday" || h.includes("weekday"),
     ]);
 
-    // 1. Macro Program / Targets sheet (day-of-week rows)
+    // 0. Weight Goals sheet (active goal type, target weight, weekly rate)
+    if (sheetNorm.includes("weight goal")) {
+      const wgGoalCol = findColumn(headers, [(h) => h === "goal" || h.includes("goal type")]);
+      const wgStatusCol = findColumn(headers, [(h) => h === "status"]);
+      const wgTargetCol = findColumn(headers, [(h) => h.includes("goal weight") || h.includes("target weight")]);
+      const wgRateCol = findColumn(headers, [(h) => h.includes("goal rate") || h.includes("weekly rate")]);
+      const wgStartWeightCol = findColumn(headers, [(h) => h.includes("starting trend weight"), (h) => h.includes("starting scale weight")]);
+      if (wgGoalCol) {
+        let fallbackGoal: typeof activeWeightGoal = null;
+        for (const row of rows) {
+          const goalVal = row[wgGoalCol];
+          if (typeof goalVal !== "string" || !goalVal.trim()) continue;
+          const statusVal = wgStatusCol ? String(row[wgStatusCol] ?? "").trim().toLowerCase() : "";
+          const rawTarget = wgTargetCol ? parseNumber(row[wgTargetCol]) : null;
+          const targetWeightKg =
+            rawTarget !== null && rawTarget > 0
+              ? isLbsHeader(wgTargetCol)
+                ? rawTarget / LBS_PER_KG
+                : rawTarget
+              : undefined;
+          let goalRateKgPerWeek: number | undefined;
+          const rawRate = wgRateCol ? parseNumber(row[wgRateCol]) : null;
+          if (rawRate !== null) {
+            const rateNorm = wgRateCol ? normKey(wgRateCol) : "";
+            if (rateNorm.includes("%")) {
+              // Percent of body weight per week -> approximate kg/week using target or starting weight
+              const refKg =
+                targetWeightKg ??
+                (() => {
+                  const sw = wgStartWeightCol ? parseNumber(row[wgStartWeightCol]) : null;
+                  if (sw === null || sw <= 0) return undefined;
+                  return isLbsHeader(wgStartWeightCol) ? sw / LBS_PER_KG : sw;
+                })();
+              if (refKg !== undefined) {
+                const signedPct = goalVal.toLowerCase().includes("loss") ? -Math.abs(rawRate) : rawRate;
+                goalRateKgPerWeek = Math.round(((refKg * signedPct) / 100) * 1000) / 1000;
+              }
+            } else {
+              goalRateKgPerWeek = isLbsHeader(wgRateCol) ? rawRate / LBS_PER_KG : rawRate;
+            }
+          }
+          const parsedGoal = {
+            goalType: goalVal.trim(),
+            targetWeightKg,
+            goalRateKgPerWeek,
+          };
+          fallbackGoal = parsedGoal;
+          if (statusVal === "in progress" || statusVal === "active") {
+            activeWeightGoal = parsedGoal;
+          }
+        }
+        if (!activeWeightGoal && fallbackGoal) {
+          activeWeightGoal = fallbackGoal;
+        }
+      }
+      continue;
+    }
+
+    // 1. Macro Program / Nutrition Program Settings sheet (day-of-week rows)
     const isProgramSheet =
       sheetNorm.includes("macro program") ||
       sheetNorm.includes("target") ||
       sheetNorm.includes("program");
 
     if (dayCol || isProgramSheet) {
+      const programDateCol = findColumn(headers, [
+        (h) => h.includes("update date"),
+        (h) => h === "date" || h.endsWith(" date"),
+      ]);
       const calCol = findColumn(headers, [
         (h) => h.includes("target") && h.includes("cal"),
-        (h) => h.includes("calorie") || h === "kcal" || h === "calories",
+        (h) => (h.includes("calorie") || h === "kcal" || h === "calories") && !h.includes("expenditure") && !h.includes("average"),
       ]);
       const proCol = findColumn(headers, [
         (h) => h.includes("target") && h.includes("protein"),
@@ -214,6 +282,14 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
             fatGrams === null
           ) {
             continue;
+          }
+          const rowDate = programDateCol ? parseDateCell(row[programDateCol]) : null;
+          const prevProgDate = latestProgramDateByDow.get(dow);
+          if (rowDate && prevProgDate && rowDate < prevProgDate) {
+            continue;
+          }
+          if (rowDate) {
+            latestProgramDateByDow.set(dow, rowDate);
           }
           const dayType = dayTypeCol && row[dayTypeCol] ? String(row[dayTypeCol]).trim() : undefined;
           targets.set(dow, { dayType, calories, proteinGrams, carbsGrams, fatGrams });
@@ -335,6 +411,13 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
           }
         }
       }
+    }
+  }
+
+  if (activeWeightGoal && expenditureByDate.size > 0) {
+    const latestDate = [...expenditureByDate.keys()].sort().pop();
+    if (latestDate) {
+      mergeExp(latestDate, activeWeightGoal);
     }
   }
 
