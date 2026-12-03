@@ -656,12 +656,12 @@ private fun McpConnectionCard(
             AnimatedVisibility(visible = showInstructions) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "• Gemini: Settings → Connected Apps / MCP Servers → Add server → paste URL.",
+                        text = "• Gemini (gemini.google.com): More → Customize → Connectors (or Settings → Personal Intelligence → Connected Apps) → + Custom → paste URL → Next.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "• Claude: Settings → Connectors → Add custom connector → paste URL.",
+                        text = "• Claude: Settings → Connectors → Add custom connector → paste URL → Connect.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
