@@ -798,9 +798,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         carbsGrams: Double,
         fatGrams: Double,
         fiberGrams: Double,
+        weightGrams: Double? = null,
         onLogged: () -> Unit = {}
     ) {
-        val trimmedName = name.trim().ifEmpty { "Quick Meal" }
+        val baseName = name.trim().ifEmpty { "Quick Meal" }
+        val validWeight = weightGrams?.takeIf { it.isFinite() && it > 0.0 }
+        val trimmedName = if (validWeight != null) {
+            val gLabel = if (validWeight % 1.0 == 0.0) {
+                "${validWeight.toInt()}g"
+            } else {
+                String.format(java.util.Locale.US, "%.1fg", validWeight)
+            }
+            if (baseName.contains(gLabel, ignoreCase = true)) baseName else "$baseName ($gLabel)"
+        } else {
+            baseName
+        }
         logNutritionDirectly(
             payload = PendingNutritionPayload(
                 name = trimmedName,

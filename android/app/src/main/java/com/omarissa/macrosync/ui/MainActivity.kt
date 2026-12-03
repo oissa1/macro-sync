@@ -343,14 +343,15 @@ private fun MacroSyncScreen(
                     showQuickAddSheet = false
                 }
             },
-            onLogCustomMeal = { name, calories, protein, carbs, fat, fiber ->
+            onLogCustomMeal = { name, calories, protein, carbs, fat, fiber, weightGrams ->
                 viewModel.logQuickCustomMeal(
                     name = name,
                     calories = calories,
                     proteinGrams = protein,
                     carbsGrams = carbs,
                     fatGrams = fat,
-                    fiberGrams = fiber
+                    fiberGrams = fiber,
+                    weightGrams = weightGrams
                 ) {
                     showQuickAddSheet = false
                 }
@@ -1126,7 +1127,7 @@ private fun QuickAddMealBottomSheet(
     onDismiss: () -> Unit,
     onRetryLoadSavedMeals: () -> Unit,
     onLogSavedMeal: (SavedMealDto, Double, Double?) -> Unit,
-    onLogCustomMeal: (name: String, calories: Double, protein: Double, carbs: Double, fat: Double, fiber: Double) -> Unit
+    onLogCustomMeal: (name: String, calories: Double, protein: Double, carbs: Double, fat: Double, fiber: Double, weightGrams: Double?) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -1137,6 +1138,7 @@ private fun QuickAddMealBottomSheet(
 
     var customName by rememberSaveable { mutableStateOf("") }
     var customCalories by rememberSaveable { mutableStateOf("") }
+    var customWeightGrams by rememberSaveable { mutableStateOf("") }
     var customProtein by rememberSaveable { mutableStateOf("") }
     var customCarbs by rememberSaveable { mutableStateOf("") }
     var customFat by rememberSaveable { mutableStateOf("") }
@@ -1386,11 +1388,15 @@ private fun QuickAddMealBottomSheet(
                 }
             } else {
                 val cal = customCalories.trim().toDoubleOrNull()
+                val customWeightVal = if (customWeightGrams.isBlank()) null else customWeightGrams.trim().toDoubleOrNull()
+                val weightValid = customWeightGrams.isBlank() ||
+                    (customWeightVal != null && customWeightVal.isFinite() && customWeightVal > 0.0)
                 val pro = if (customProtein.isBlank()) 0.0 else customProtein.trim().toDoubleOrNull()
                 val carb = if (customCarbs.isBlank()) 0.0 else customCarbs.trim().toDoubleOrNull()
                 val fatVal = if (customFat.isBlank()) 0.0 else customFat.trim().toDoubleOrNull()
                 val fib = if (customFiber.isBlank()) 0.0 else customFiber.trim().toDoubleOrNull()
                 val canLog = customName.isNotBlank() &&
+                    weightValid &&
                     cal != null && cal.isFinite() && cal >= 0.0 &&
                     pro != null && pro.isFinite() && pro >= 0.0 &&
                     carb != null && carb.isFinite() && carb >= 0.0 &&
@@ -1410,14 +1416,27 @@ private fun QuickAddMealBottomSheet(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
-                        value = customCalories,
-                        onValueChange = { customCalories = it },
-                        label = { Text("Calories (kcal)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = customCalories,
+                            onValueChange = { customCalories = it },
+                            label = { Text("Calories (kcal)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = customWeightGrams,
+                            onValueChange = { customWeightGrams = it },
+                            label = { Text("Weight (g, opt)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1469,7 +1488,8 @@ private fun QuickAddMealBottomSheet(
                                     pro!!,
                                     carb!!,
                                     fatVal!!,
-                                    fib!!
+                                    fib!!,
+                                    customWeightVal
                                 )
                             }
                         },
