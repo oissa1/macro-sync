@@ -1538,6 +1538,7 @@ describe("Security & Correctness Regression Tests", () => {
       proteinGrams: jsonNull.todayProteinGrams,
       carbsGrams: jsonNull.todayCarbsGrams,
       fatGrams: jsonNull.todayFatGrams,
+      fiberGrams: jsonNull.todayFiberGrams,
     });
     expect(jsonNull.latestWeightKg).toBe(80.5);
     expect(jsonNull.pendingWritesCount).toBe(0);

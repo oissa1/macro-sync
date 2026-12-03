@@ -688,12 +688,19 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
           COALESCE(SUM(calories), 0) AS calories,
           COALESCE(SUM(protein_g), 0) AS protein_g,
           COALESCE(SUM(carbs_g), 0) AS carbs_g,
-          COALESCE(SUM(fat_g), 0) AS fat_g
+          COALESCE(SUM(fat_g), 0) AS fat_g,
+          COALESCE(SUM(fiber_g), 0) AS fiber_g
          FROM nutrition_entries
          WHERE user_id = ? AND date = ? AND deleted = 0`,
       )
         .bind(userId, todayDate)
-        .first<{ calories: number; protein_g: number; carbs_g: number; fat_g: number }>(),
+        .first<{
+          calories: number;
+          protein_g: number;
+          carbs_g: number;
+          fat_g: number;
+          fiber_g: number;
+        }>(),
       env.DB.prepare(
         `SELECT kind, payload_json, hc_record_id
          FROM pending_writes
@@ -744,6 +751,7 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
   let todayProteinGrams = todayAgg?.protein_g ?? 0;
   let todayCarbsGrams = todayAgg?.carbs_g ?? 0;
   let todayFatGrams = todayAgg?.fat_g ?? 0;
+  let todayFiberGrams = todayAgg?.fiber_g ?? 0;
 
   const pendingList = pendingRows.results ?? [];
   for (const p of pendingList) {
@@ -755,6 +763,7 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
         todayProteinGrams += Number(payload.proteinGrams) || 0;
         todayCarbsGrams += Number(payload.carbsGrams) || 0;
         todayFatGrams += Number(payload.fatGrams) || 0;
+        todayFiberGrams += Number(payload.fiberGrams) || 0;
       }
     } catch {
       // ignore malformed pending payload
@@ -765,6 +774,7 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
   const roundedProtein = Math.round(todayProteinGrams * 10) / 10;
   const roundedCarbs = Math.round(todayCarbsGrams * 10) / 10;
   const roundedFat = Math.round(todayFatGrams * 10) / 10;
+  const roundedFiber = Math.round(todayFiberGrams * 10) / 10;
   const latestWeightKg = latestWeight ? Math.round(latestWeight.weight_kg * 100) / 100 : null;
   const expenditureKcal = latestExp?.expenditure_kcal ?? null;
   const target = targetRow
@@ -791,6 +801,7 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
       proteinGrams: roundedProtein,
       carbsGrams: roundedCarbs,
       fatGrams: roundedFat,
+      fiberGrams: roundedFiber,
     },
     target,
     latestWeightKg,
@@ -801,6 +812,7 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
     todayProteinGrams: roundedProtein,
     todayCarbsGrams: roundedCarbs,
     todayFatGrams: roundedFat,
+    todayFiberGrams: roundedFiber,
     todayTargetCalories: target?.calories ?? null,
     todayTargetProteinGrams: target?.proteinGrams ?? null,
     todayTargetCarbsGrams: target?.carbsGrams ?? null,

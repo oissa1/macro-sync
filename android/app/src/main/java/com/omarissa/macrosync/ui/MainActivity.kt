@@ -45,7 +45,6 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -76,6 +75,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -241,22 +241,6 @@ private fun MacroSyncScreen(
                 TopAppBar(
                     title = { Text("MacroSync") },
                     actions = {
-                        IconButton(
-                            onClick = { viewModel.triggerSyncNow() },
-                            enabled = state.isSignedIn && !state.isSyncing
-                        ) {
-                            if (state.isSyncing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.Sync,
-                                    contentDescription = "Sync now"
-                                )
-                            }
-                        }
                         IconButton(onClick = { showSettings = true }) {
                             Icon(
                                 imageVector = Icons.Default.Settings,
@@ -313,23 +297,36 @@ private fun MacroSyncScreen(
                 }
             )
         } else {
-            HomeContent(
+            PullToRefreshBox(
+                isRefreshing = state.isSyncing,
+                onRefresh = {
+                    if (state.isSignedIn) {
+                        viewModel.triggerSyncNow()
+                    } else {
+                        viewModel.refreshAll()
+                    }
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                state = state,
-                onSignInClick = onSignInClick,
-                onGrantPermissions = {
-                    permissionLauncher.launch(HealthConnectHelper.ALL_PERMISSIONS)
-                },
-                onRetryFailedWrites = viewModel::retryFailedWrites,
-                onSyncNow = { viewModel.triggerSyncNow() },
-                onStepDate = viewModel::stepFoodLogDate,
-                onEditEntry = viewModel::editFoodEntry,
-                onDeleteEntry = viewModel::deleteFoodEntry
-            )
+            ) {
+                HomeContent(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    state = state,
+                    onSignInClick = onSignInClick,
+                    onGrantPermissions = {
+                        permissionLauncher.launch(HealthConnectHelper.ALL_PERMISSIONS)
+                    },
+                    onRetryFailedWrites = viewModel::retryFailedWrites,
+                    onSyncNow = { viewModel.triggerSyncNow() },
+                    onStepDate = viewModel::stepFoodLogDate,
+                    onEditEntry = viewModel::editFoodEntry,
+                    onDeleteEntry = viewModel::deleteFoodEntry
+                )
+            }
         }
     }
 
@@ -689,7 +686,7 @@ private fun LiveStatusCard(state: MainUiState) {
                     MacroProgressSection(consumed = consumed, target = target)
                 } else {
                     Text(
-                        text = "No nutrition summary yet. Tap the Sync icon above or import an export in Settings.",
+                        text = "No nutrition summary yet. Pull down to sync or import an export in Settings.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -954,7 +951,7 @@ private fun FoodEntryRow(
                 )
             }
             Text(
-                text = "${entry.calories.roundToInt()} kcal • ${entry.proteinGrams.roundToInt()}P • ${entry.carbsGrams.roundToInt()}C • ${entry.fatGrams.roundToInt()}F",
+                text = "${entry.calories.roundToInt()} kcal • ${entry.proteinGrams.roundToInt()}P • ${entry.carbsGrams.roundToInt()}C • ${entry.fatGrams.roundToInt()}F • ${entry.fiberGrams.roundToInt()}f",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1270,6 +1267,7 @@ private fun QuickAddMealBottomSheet(
                                 val scaledP = (meal.proteinGrams * selectedMultiplier).roundToInt()
                                 val scaledC = (meal.carbsGrams * selectedMultiplier).roundToInt()
                                 val scaledF = (meal.fatGrams * selectedMultiplier).roundToInt()
+                                val scaledFiber = (meal.fiberGrams * selectedMultiplier).roundToInt()
 
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
@@ -1304,7 +1302,7 @@ private fun QuickAddMealBottomSheet(
                                                 )
                                             }
                                             Text(
-                                                text = "$scaledKcal kcal • ${scaledP}P • ${scaledC}C • ${scaledF}F",
+                                                text = "$scaledKcal kcal • ${scaledP}P • ${scaledC}C • ${scaledF}F • ${scaledFiber}f",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -1475,15 +1473,25 @@ private fun MacroProgressSection(consumed: MacroTotals?, target: MacroTotals?) {
             target = target?.fatGrams,
             unit = "g"
         )
+        MacroBarRow(
+            label = "Fiber",
+            consumed = consumed?.fiberGrams ?: 0.0,
+            target = target?.fiberGrams ?: DEFAULT_DAILY_FIBER_GOAL_GRAMS,
+            unit = "g",
+            isMinimumGoal = true
+        )
     }
 }
+
+private const val DEFAULT_DAILY_FIBER_GOAL_GRAMS = 30.0
 
 @Composable
 private fun MacroBarRow(
     label: String,
     consumed: Double,
     target: Double?,
-    unit: String
+    unit: String,
+    isMinimumGoal: Boolean = false
 ) {
     val consumedInt = consumed.roundToInt()
     val targetInt = target?.takeIf { it > 0.0 }?.roundToInt()
@@ -1523,10 +1531,10 @@ private fun MacroBarRow(
                     Text(
                         text = "($deltaText)",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (remaining >= 0) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.error
+                        color = when {
+                            remaining >= 0 -> MaterialTheme.colorScheme.onSurfaceVariant
+                            isMinimumGoal -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.error
                         }
                     )
                 }
