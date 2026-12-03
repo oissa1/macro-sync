@@ -3141,4 +3141,171 @@ describe("MCP delete_food & edit_food Tools + Sync Ack", () => {
     // Only Monday has both intake (1800) and target (2000) -> delta is -200, NOT +2000
     expect(data.calorieDeltaVsTarget).toBe(-200);
   });
+
+  it("supports servingWeightGrams on saved_meals, weightGrams scaling in log_saved_meal, and preserves weightGrams across HC sync", async () => {
+    const env = createTestEnv();
+    const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env, DEFAULT_USER);
+
+    // 1. Save a meal with servingWeightGrams = 100g
+    const saveRes = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "save_meal",
+          arguments: {
+            name: "Kirkland Ground Beef",
+            servingLabel: "100g cooked",
+            servingWeightGrams: 100,
+            calories: 200,
+            proteinGrams: 28,
+            carbsGrams: 0,
+            fatGrams: 10,
+            fiberGrams: 0,
+          },
+        },
+      }),
+    });
+    expect(saveRes.status).toBe(200);
+    const saveJson = (await saveRes.json()) as {
+      result: { structuredContent: { meal: { id: string; servingWeightGrams: number } } };
+    };
+    expect(saveJson.result.structuredContent.meal.servingWeightGrams).toBe(100);
+
+    // 2. Log 175g via weightGrams -> scales 1.75x
+    const logScaledRes = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "log_saved_meal",
+          arguments: {
+            name: "Kirkland Ground Beef",
+            weightGrams: 175,
+            date: "2026-12-02",
+          },
+        },
+      }),
+    });
+    expect(logScaledRes.status).toBe(200);
+    const logScaledJson = (await logScaledRes.json()) as {
+      result: {
+        isError: boolean;
+        structuredContent: {
+          id: string;
+          servings: number;
+          entry: { name: string; calories: number; proteinGrams: number; fatGrams: number; weightGrams: number };
+        };
+      };
+    };
+    expect(logScaledJson.result.isError).toBe(false);
+    expect(logScaledJson.result.structuredContent.servings).toBe(1.75);
+    expect(logScaledJson.result.structuredContent.entry.name).toBe("Kirkland Ground Beef (175g)");
+    expect(logScaledJson.result.structuredContent.entry.calories).toBe(350);
+    expect(logScaledJson.result.structuredContent.entry.proteinGrams).toBe(49);
+    expect(logScaledJson.result.structuredContent.entry.fatGrams).toBe(17.5);
+    expect(logScaledJson.result.structuredContent.entry.weightGrams).toBe(175);
+
+    // 3. Reject providing both servings and weightGrams
+    const bothRes = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "log_saved_meal",
+          arguments: {
+            name: "Kirkland Ground Beef",
+            servings: 2,
+            weightGrams: 175,
+          },
+        },
+      }),
+    });
+    const bothJson = (await bothRes.json()) as { result: { isError: boolean } };
+    expect(bothJson.result.isError).toBe(true);
+
+    // 4. Ack pending write and then sync from Health Connect (without weightGrams) -> weightGrams preserved
+    const pendingId = logScaledJson.result.structuredContent.id;
+    const ackRes = await invoke(env, "/api/sync/ack", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        results: [{ id: pendingId, status: "applied", hcRecordId: "hc-beef-175" }],
+      }),
+    });
+    expect(ackRes.status).toBe(200);
+
+    const syncRes = await invoke(env, "/api/sync/health-connect", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        nutrition: [
+          {
+            hcRecordId: "hc-beef-175",
+            date: "2026-12-02",
+            startTime: "2026-12-02T20:00:00Z",
+            name: "Kirkland Ground Beef (175g)",
+            calories: 350,
+            proteinGrams: 49,
+            carbsGrams: 0,
+            fatGrams: 17.5,
+            fiberGrams: 0,
+          },
+        ],
+        weights: [],
+      }),
+    });
+    expect(syncRes.status).toBe(200);
+
+    const logRes = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "get_food_log",
+          arguments: { date: "2026-12-02" },
+        },
+      }),
+    });
+    const logJson = (await logRes.json()) as {
+      result: {
+        structuredContent: {
+          syncedEntries: Array<{ id: string; weightGrams?: number }>;
+        };
+      };
+    };
+    const synced = logJson.result.structuredContent.syncedEntries.find((e) => e.id === "hc-beef-175");
+    expect(synced?.weightGrams).toBe(175);
+  });
 });

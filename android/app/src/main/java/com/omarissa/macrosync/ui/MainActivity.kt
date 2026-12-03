@@ -338,8 +338,8 @@ private fun MacroSyncScreen(
             isLogging = state.isLoggingQuickMeal,
             onDismiss = { showQuickAddSheet = false },
             onRetryLoadSavedMeals = viewModel::loadSavedMeals,
-            onLogSavedMeal = { meal, multiplier ->
-                viewModel.logSavedMeal(meal, multiplier) {
+            onLogSavedMeal = { meal, multiplier, weightGrams ->
+                viewModel.logSavedMeal(meal, multiplier, weightGrams) {
                     showQuickAddSheet = false
                 }
             },
@@ -1125,13 +1125,15 @@ private fun QuickAddMealBottomSheet(
     isLogging: Boolean,
     onDismiss: () -> Unit,
     onRetryLoadSavedMeals: () -> Unit,
-    onLogSavedMeal: (SavedMealDto, Double) -> Unit,
+    onLogSavedMeal: (SavedMealDto, Double, Double?) -> Unit,
     onLogCustomMeal: (name: String, calories: Double, protein: Double, carbs: Double, fat: Double, fiber: Double) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedMultiplier by rememberSaveable { mutableDoubleStateOf(1.0) }
+    var scaleByWeightMode by rememberSaveable { mutableStateOf(false) }
+    var weightGramsInput by rememberSaveable { mutableStateOf("") }
 
     var customName by rememberSaveable { mutableStateOf("") }
     var customCalories by rememberSaveable { mutableStateOf("") }
@@ -1191,11 +1193,37 @@ private fun QuickAddMealBottomSheet(
                 ) {
                     listOf(0.5 to "0.5x", 1.0 to "1x", 1.5 to "1.5x", 2.0 to "2x").forEach { (value, label) ->
                         FilterChip(
-                            selected = selectedMultiplier == value,
-                            onClick = { selectedMultiplier = value },
+                            selected = !scaleByWeightMode && selectedMultiplier == value,
+                            onClick = {
+                                scaleByWeightMode = false
+                                selectedMultiplier = value
+                            },
                             label = { Text(label) }
                         )
                     }
+                    FilterChip(
+                        selected = scaleByWeightMode,
+                        onClick = { scaleByWeightMode = !scaleByWeightMode },
+                        label = { Text("g") }
+                    )
+                }
+
+                if (scaleByWeightMode) {
+                    OutlinedTextField(
+                        value = weightGramsInput,
+                        onValueChange = { weightGramsInput = it },
+                        label = { Text("Portion weight (g)") },
+                        placeholder = { Text("e.g. 175") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                val parsedWeightGrams = if (scaleByWeightMode) {
+                    weightGramsInput.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                } else {
+                    null
                 }
 
                 val filteredMeals = remember(savedMeals, searchQuery) {
@@ -1263,11 +1291,18 @@ private fun QuickAddMealBottomSheet(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(filteredMeals, key = { it.id }) { meal ->
-                                val scaledKcal = (meal.calories * selectedMultiplier).roundToInt()
-                                val scaledP = (meal.proteinGrams * selectedMultiplier).roundToInt()
-                                val scaledC = (meal.carbsGrams * selectedMultiplier).roundToInt()
-                                val scaledF = (meal.fatGrams * selectedMultiplier).roundToInt()
-                                val scaledFiber = (meal.fiberGrams * selectedMultiplier).roundToInt()
+                                val servingWeight = meal.servingWeightGrams?.takeIf { it > 0.0 }
+                                val useWeight = parsedWeightGrams != null && servingWeight != null
+                                val effectiveScale = if (useWeight) {
+                                    parsedWeightGrams!! / servingWeight!!
+                                } else {
+                                    selectedMultiplier
+                                }
+                                val scaledKcal = (meal.calories * effectiveScale).roundToInt()
+                                val scaledP = (meal.proteinGrams * effectiveScale).roundToInt()
+                                val scaledC = (meal.carbsGrams * effectiveScale).roundToInt()
+                                val scaledF = (meal.fatGrams * effectiveScale).roundToInt()
+                                val scaledFiber = (meal.fiberGrams * effectiveScale).roundToInt()
 
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
@@ -1292,9 +1327,26 @@ private fun QuickAddMealBottomSheet(
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                            if (!meal.servingLabel.isNullOrBlank()) {
+                                            val subtitleParts = buildList {
+                                                meal.servingLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                                servingWeight?.let { w ->
+                                                    val wStr = if (w % 1.0 == 0.0) "${w.toInt()}g" else String.format(Locale.US, "%.1fg", w)
+                                                    if (meal.servingLabel?.contains(wStr, ignoreCase = true) != true) {
+                                                        add(wStr)
+                                                    }
+                                                }
+                                                if (useWeight) {
+                                                    val gStr = if (parsedWeightGrams!! % 1.0 == 0.0) {
+                                                        "${parsedWeightGrams.toInt()}g"
+                                                    } else {
+                                                        String.format(Locale.US, "%.1fg", parsedWeightGrams)
+                                                    }
+                                                    add("→ $gStr")
+                                                }
+                                            }
+                                            if (subtitleParts.isNotEmpty()) {
                                                 Text(
-                                                    text = meal.servingLabel,
+                                                    text = subtitleParts.joinToString(" • "),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1,
@@ -1308,7 +1360,13 @@ private fun QuickAddMealBottomSheet(
                                             )
                                         }
                                         FilledTonalButton(
-                                            onClick = { onLogSavedMeal(meal, selectedMultiplier) },
+                                            onClick = {
+                                                onLogSavedMeal(
+                                                    meal,
+                                                    selectedMultiplier,
+                                                    if (useWeight) parsedWeightGrams else null
+                                                )
+                                            },
                                             enabled = !isLogging
                                         ) {
                                             if (isLogging) {

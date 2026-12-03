@@ -744,18 +744,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun logSavedMeal(
         meal: SavedMealDto,
         multiplier: Double = 1.0,
+        weightGrams: Double? = null,
         onLogged: () -> Unit = {}
     ) {
-        val safeMultiplier = multiplier.coerceAtLeast(0.1)
-        val displayName = if (safeMultiplier == 1.0) {
-            meal.name
+        val servingWeight = meal.servingWeightGrams?.takeIf { it > 0.0 }
+        val useWeight = weightGrams != null && weightGrams.isFinite() && weightGrams > 0.0 && servingWeight != null
+        val safeMultiplier = if (useWeight) {
+            (weightGrams!! / servingWeight!!).coerceAtLeast(0.01)
         } else {
-            val multText = if (safeMultiplier % 1.0 == 0.0) {
-                safeMultiplier.toInt().toString()
-            } else {
-                safeMultiplier.toString()
+            multiplier.coerceAtLeast(0.1)
+        }
+        val displayName = when {
+            useWeight -> {
+                val gramsLabel = if (weightGrams!! % 1.0 == 0.0) {
+                    "${weightGrams.toInt()}g"
+                } else {
+                    String.format(java.util.Locale.US, "%.1fg", weightGrams)
+                }
+                "${meal.name} ($gramsLabel)"
             }
-            "${meal.name} (${multText}x)"
+            safeMultiplier == 1.0 -> meal.name
+            else -> {
+                val multText = if (safeMultiplier % 1.0 == 0.0) {
+                    safeMultiplier.toInt().toString()
+                } else {
+                    safeMultiplier.toString()
+                }
+                "${meal.name} (${multText}x)"
+            }
         }
         logNutritionDirectly(
             payload = PendingNutritionPayload(

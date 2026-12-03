@@ -132,6 +132,7 @@ export interface ParsedSavedMeal {
   id: string;
   name: string;
   servingLabel: string | null;
+  servingWeightGrams: number | null;
   calories: number;
   proteinGrams: number;
   carbsGrams: number;
@@ -229,6 +230,9 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
       const servingQtyCol = findColumn(headers, [
         (h) => h.includes("serving qty") || h.includes("servings") || h === "qty",
       ]);
+      const weightCol = findColumn(headers, [
+        (h) => h.includes("serving weight") || h === "weight g" || h === "total weight g" || h === "weight",
+      ]);
       const calCol = findColumn(headers, [(h) => h.includes("calorie") || h === "kcal"]);
       const proCol = findColumn(headers, [(h) => h.includes("protein")]);
       const carbCol = findColumn(headers, [(h) => h.includes("carb")]);
@@ -263,6 +267,7 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
           }
           const rawQty = servingQtyCol ? parseNumber(row[servingQtyCol]) : null;
           const divisor = rawQty !== null && rawQty > 0 ? rawQty : 1;
+          const rawWeight = weightCol ? parseNumber(row[weightCol]) : null;
           const rawFiber = fiberCol ? parseNumber(row[fiberCol]) : null;
           const rawSodium = sodiumCol ? parseNumber(row[sodiumCol]) : null;
           const rawSatFat = satFatCol ? parseNumber(row[satFatCol]) : null;
@@ -273,6 +278,7 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
             id,
             name,
             servingLabel: "1 serving",
+            servingWeightGrams: rawWeight !== null && rawWeight > 0 ? round1(rawWeight / divisor) : null,
             calories: round1(rawCal / divisor),
             proteinGrams: round1(rawPro / divisor),
             carbsGrams: round1(rawCarb / divisor),
@@ -297,6 +303,9 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
       const servingSizeCol = findColumn(headers, [(h) => h.includes("serving size")]);
       const servingQtyCol = findColumn(headers, [
         (h) => h.includes("serving qty") || h === "qty",
+      ]);
+      const weightCol = findColumn(headers, [
+        (h) => h.includes("serving weight") || h === "weight g" || h === "weight",
       ]);
       const calCol = findColumn(headers, [(h) => h.includes("calorie") || h === "kcal"]);
       const proCol = findColumn(headers, [(h) => h.includes("protein")]);
@@ -331,6 +340,7 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
             continue;
           }
           const fiber = fiberCol ? parseNumber(row[fiberCol]) : null;
+          const weightVal = weightCol ? parseNumber(row[weightCol]) : null;
           const sodium = sodiumCol ? parseNumber(row[sodiumCol]) : null;
           const satFat = satFatCol ? parseNumber(row[satFatCol]) : null;
           const sugar = sugarCol ? parseNumber(row[sugarCol]) : null;
@@ -354,6 +364,7 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
             id,
             name,
             servingLabel,
+            servingWeightGrams: weightVal !== null && weightVal > 0 ? round1(weightVal) : null,
             calories: round1(cal),
             proteinGrams: round1(pro),
             carbsGrams: round1(carb),
@@ -743,11 +754,12 @@ export async function handleMacroFactorImport(request: Request, env: Env): Promi
     statements.push(
       env.DB.prepare(
         `INSERT INTO saved_meals
-          (user_id, id, name, serving_label, calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg, saturated_fat_g, sugar_g, source, notes, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+          (user_id, id, name, serving_label, serving_weight_g, calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg, saturated_fat_g, sugar_g, source, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
          ON CONFLICT(user_id, id) DO UPDATE SET
           name = excluded.name,
           serving_label = excluded.serving_label,
+          serving_weight_g = COALESCE(excluded.serving_weight_g, saved_meals.serving_weight_g),
           calories = excluded.calories,
           protein_g = excluded.protein_g,
           carbs_g = excluded.carbs_g,
@@ -763,6 +775,7 @@ export async function handleMacroFactorImport(request: Request, env: Env): Promi
         meal.id,
         meal.name,
         meal.servingLabel,
+        meal.servingWeightGrams,
         meal.calories,
         meal.proteinGrams,
         meal.carbsGrams,

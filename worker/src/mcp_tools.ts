@@ -172,6 +172,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         carbsGrams: { type: "number", minimum: 0, maximum: 5000, description: "Carbohydrates in grams." },
         fatGrams: { type: "number", minimum: 0, maximum: 2000, description: "Fat in grams." },
         fiberGrams: { type: "number", minimum: 0, maximum: 500, description: "Optional fiber in grams." },
+        weightGrams: { type: "number", exclusiveMinimum: 0, maximum: 10000, description: "Optional portion weight in grams." },
         sodiumMg: { type: "number", minimum: 0, maximum: 50000, description: "Optional sodium in milligrams." },
         saturatedFatGrams: { type: "number", minimum: 0, maximum: 1000, description: "Optional saturated fat in grams." },
         sugarGrams: { type: "number", minimum: 0, maximum: 2000, description: "Optional total sugars in grams." },
@@ -232,6 +233,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         carbsGrams: { type: "number", minimum: 0, maximum: 5000, description: "Updated carbohydrates in grams." },
         fatGrams: { type: "number", minimum: 0, maximum: 2000, description: "Updated fat in grams." },
         fiberGrams: { type: "number", minimum: 0, maximum: 500, description: "Updated fiber in grams." },
+        weightGrams: { type: "number", exclusiveMinimum: 0, maximum: 10000, description: "Updated portion weight in grams." },
         sodiumMg: { type: "number", minimum: 0, maximum: 50000, description: "Updated sodium in milligrams." },
         saturatedFatGrams: { type: "number", minimum: 0, maximum: 1000, description: "Updated saturated fat in grams." },
         sugarGrams: { type: "number", minimum: 0, maximum: 2000, description: "Updated total sugars in grams." },
@@ -320,6 +322,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         id: { type: "string", minLength: 1, maxLength: 200, description: "Optional ID to update an existing saved meal." },
         name: { type: "string", minLength: 1, maxLength: 200, description: "Name of the saved meal." },
         servingLabel: { type: "string", maxLength: 120, description: "Optional serving description (e.g. '1 bowl', '1 serving')." },
+        servingWeightGrams: { type: "number", exclusiveMinimum: 0, maximum: 10000, description: "Optional weight in grams for 1 serving (enables weight-based scaling in log_saved_meal)." },
         calories: { type: "number", minimum: 0, maximum: 20000, description: "Calories (kcal) per serving." },
         proteinGrams: { type: "number", minimum: 0, maximum: 2000, description: "Protein in grams per serving." },
         carbsGrams: { type: "number", minimum: 0, maximum: 5000, description: "Carbohydrates in grams per serving." },
@@ -351,7 +354,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "log_saved_meal",
     title: "Log Saved Meal",
     description:
-      "Looks up a saved meal by id or case-insensitive exact/substring name, scales all macros and micronutrients by servings (default 1), and queues a Health Connect nutrition write.",
+      "Looks up a saved meal by id or case-insensitive exact/substring name, scales all macros and micronutrients by servings (default 1) or by weightGrams (if the saved meal has servingWeightGrams set), and queues a Health Connect nutrition write.",
     scope: "macros:write",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
@@ -360,7 +363,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       properties: {
         id: { type: "string", minLength: 1, maxLength: 200, description: "Saved meal ID." },
         name: { type: "string", minLength: 1, maxLength: 200, description: "Saved meal name (case-insensitive exact or substring match)." },
-        servings: { type: "number", exclusiveMinimum: 0, maximum: 20, description: "Number of servings to log (default 1, max 20)." },
+        servings: { type: "number", exclusiveMinimum: 0, maximum: 20, description: "Number of servings to log (default 1, max 20). Mutually exclusive with weightGrams." },
+        weightGrams: { type: "number", exclusiveMinimum: 0, maximum: 10000, description: "Optional portion weight in grams to log; scales macros proportionally using the saved meal's servingWeightGrams. Mutually exclusive with servings." },
         mealType: {
           type: "string",
           enum: ["breakfast", "lunch", "dinner", "snack", "unknown"],
@@ -611,6 +615,7 @@ async function buildDaySummary(
       carbsGrams: round1(m.carbs_g),
       fatGrams: round1(m.fat_g),
       fiberGrams: round1(m.fiber_g ?? 0),
+      ...(m.weight_g !== null && m.weight_g !== undefined ? { weightGrams: round1(m.weight_g) } : {}),
       ...(m.sodium_mg !== null && m.sodium_mg !== undefined ? { sodiumMg: round1(m.sodium_mg) } : {}),
       ...(m.saturated_fat_g !== null && m.saturated_fat_g !== undefined
         ? { saturatedFatGrams: round1(m.saturated_fat_g) }
@@ -637,6 +642,7 @@ async function buildDaySummary(
       carbsGrams: round1(p.payload.carbsGrams),
       fatGrams: round1(p.payload.fatGrams),
       fiberGrams: round1(p.payload.fiberGrams ?? 0),
+      ...(typeof p.payload.weightGrams === "number" ? { weightGrams: round1(p.payload.weightGrams) } : {}),
       ...(typeof p.payload.sodiumMg === "number" ? { sodiumMg: round1(p.payload.sodiumMg) } : {}),
       ...(typeof p.payload.saturatedFatGrams === "number"
         ? { saturatedFatGrams: round1(p.payload.saturatedFatGrams) }
@@ -763,6 +769,9 @@ export async function dispatchTool(
           carbsGrams: round1(m.carbs_g),
           fatGrams: round1(m.fat_g),
           fiberGrams: round1(m.fiber_g ?? 0),
+          ...(m.weight_g !== null && m.weight_g !== undefined
+            ? { weightGrams: round1(m.weight_g) }
+            : {}),
           ...(m.sodium_mg !== null && m.sodium_mg !== undefined
             ? { sodiumMg: round1(m.sodium_mg) }
             : {}),
@@ -1043,6 +1052,7 @@ export async function dispatchTool(
         carbsGrams: Number(args.carbsGrams),
         fatGrams: Number(args.fatGrams),
         fiberGrams: typeof args.fiberGrams === "number" ? args.fiberGrams : 0,
+        ...(typeof args.weightGrams === "number" ? { weightGrams: round1(args.weightGrams) } : {}),
         ...(typeof args.sodiumMg === "number" ? { sodiumMg: args.sodiumMg } : {}),
         ...(typeof args.saturatedFatGrams === "number"
           ? { saturatedFatGrams: args.saturatedFatGrams }
@@ -1176,13 +1186,14 @@ export async function dispatchTool(
         args.carbsGrams !== undefined ||
         args.fatGrams !== undefined ||
         args.fiberGrams !== undefined ||
+        args.weightGrams !== undefined ||
         args.sodiumMg !== undefined ||
         args.saturatedFatGrams !== undefined ||
         args.sugarGrams !== undefined ||
         args.mealType !== undefined;
       if (!hasUpdateField) {
         throw new ToolValidationError(
-          "Provide at least one field to update (name, calories, proteinGrams, carbsGrams, fatGrams, fiberGrams, sodiumMg, saturatedFatGrams, sugarGrams, or mealType).",
+          "Provide at least one field to update (name, calories, proteinGrams, carbsGrams, fatGrams, fiberGrams, weightGrams, sodiumMg, saturatedFatGrams, sugarGrams, or mealType).",
         );
       }
       if (args.name !== undefined && !String(args.name).trim()) {
@@ -1217,6 +1228,7 @@ export async function dispatchTool(
           ...(args.carbsGrams !== undefined ? { carbsGrams: Number(args.carbsGrams) } : {}),
           ...(args.fatGrams !== undefined ? { fatGrams: Number(args.fatGrams) } : {}),
           ...(args.fiberGrams !== undefined ? { fiberGrams: Number(args.fiberGrams) } : {}),
+          ...(args.weightGrams !== undefined ? { weightGrams: round1(Number(args.weightGrams)) } : {}),
           ...(args.sodiumMg !== undefined ? { sodiumMg: Number(args.sodiumMg) } : {}),
           ...(args.saturatedFatGrams !== undefined
             ? { saturatedFatGrams: Number(args.saturatedFatGrams) }
@@ -1269,6 +1281,8 @@ export async function dispatchTool(
       const carbsGrams = args.carbsGrams !== undefined ? Number(args.carbsGrams) : row.carbs_g;
       const fatGrams = args.fatGrams !== undefined ? Number(args.fatGrams) : row.fat_g;
       const fiberGrams = args.fiberGrams !== undefined ? Number(args.fiberGrams) : (row.fiber_g ?? 0);
+      const weightGrams =
+        args.weightGrams !== undefined ? round1(Number(args.weightGrams)) : (row.weight_g ?? undefined);
       const sodiumMg =
         args.sodiumMg !== undefined ? Number(args.sodiumMg) : (row.sodium_mg ?? undefined);
       const saturatedFatGrams =
@@ -1291,6 +1305,7 @@ export async function dispatchTool(
         carbsGrams,
         fatGrams,
         fiberGrams,
+        ...(weightGrams !== undefined ? { weightGrams } : {}),
         ...(sodiumMg !== undefined ? { sodiumMg } : {}),
         ...(saturatedFatGrams !== undefined ? { saturatedFatGrams } : {}),
         ...(sugarGrams !== undefined ? { sugarGrams } : {}),
@@ -1300,7 +1315,7 @@ export async function dispatchTool(
       await env.DB.batch([
         env.DB.prepare(
           `UPDATE nutrition_entries
-           SET name = ?, meal_type = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, sodium_mg = ?, saturated_fat_g = ?, sugar_g = ?, updated_at = ?
+           SET name = ?, meal_type = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, weight_g = ?, sodium_mg = ?, saturated_fat_g = ?, sugar_g = ?, updated_at = ?
            WHERE user_id = ? AND id = ?`,
         ).bind(
           name,
@@ -1310,6 +1325,7 @@ export async function dispatchTool(
           carbsGrams,
           fatGrams,
           fiberGrams,
+          weightGrams ?? null,
           sodiumMg ?? null,
           saturatedFatGrams ?? null,
           sugarGrams ?? null,
@@ -1590,6 +1606,8 @@ export async function dispatchTool(
         typeof args.servingLabel === "string" && args.servingLabel.trim()
           ? args.servingLabel.trim()
           : null;
+      const servingWeightGrams =
+        typeof args.servingWeightGrams === "number" ? round1(args.servingWeightGrams) : null;
       const notes =
         typeof args.notes === "string" && args.notes.trim() ? args.notes.trim() : null;
       const calories = Number(args.calories);
@@ -1604,11 +1622,12 @@ export async function dispatchTool(
 
       await env.DB.prepare(
         `INSERT INTO saved_meals
-          (user_id, id, name, serving_label, calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg, saturated_fat_g, sugar_g, source, notes, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?)
+          (user_id, id, name, serving_label, serving_weight_g, calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg, saturated_fat_g, sugar_g, source, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?)
          ON CONFLICT(user_id, id) DO UPDATE SET
           name = excluded.name,
           serving_label = excluded.serving_label,
+          serving_weight_g = excluded.serving_weight_g,
           calories = excluded.calories,
           protein_g = excluded.protein_g,
           carbs_g = excluded.carbs_g,
@@ -1625,6 +1644,7 @@ export async function dispatchTool(
           mealId,
           mealName,
           servingLabel,
+          servingWeightGrams,
           calories,
           proteinGrams,
           carbsGrams,
@@ -1695,9 +1715,27 @@ export async function dispatchTool(
         throw new ToolValidationError("Either id or name is required.");
       }
 
-      const servings = typeof args.servings === "number" ? args.servings : 1;
-      if (!Number.isFinite(servings) || servings <= 0 || servings > 20) {
+      if (args.servings !== undefined && args.weightGrams !== undefined) {
+        throw new ToolValidationError("Provide either servings or weightGrams, not both.");
+      }
+
+      const requestedServings = typeof args.servings === "number" ? args.servings : undefined;
+      if (
+        requestedServings !== undefined &&
+        (!Number.isFinite(requestedServings) || requestedServings <= 0 || requestedServings > 20)
+      ) {
         throw new ToolValidationError("servings must be greater than 0 and at most 20.");
+      }
+
+      const requestedWeightGrams =
+        typeof args.weightGrams === "number" ? args.weightGrams : undefined;
+      if (
+        requestedWeightGrams !== undefined &&
+        (!Number.isFinite(requestedWeightGrams) ||
+          requestedWeightGrams <= 0 ||
+          requestedWeightGrams > 10000)
+      ) {
+        throw new ToolValidationError("weightGrams must be greater than 0 and at most 10000.");
       }
 
       let saved: SavedMealRow | null = null;
@@ -1732,6 +1770,33 @@ export async function dispatchTool(
         throw new ToolValidationError("Saved meal not found.");
       }
 
+      let scaleFactor: number;
+      let loggedWeightGrams: number | undefined;
+      let entryName: string;
+
+      if (requestedWeightGrams !== undefined) {
+        if (saved.serving_weight_g === null || saved.serving_weight_g === undefined || saved.serving_weight_g <= 0) {
+          throw new ToolValidationError(
+            `Saved meal '${saved.name}' does not have servingWeightGrams set. Pass servings instead, or update it with save_meal including servingWeightGrams.`,
+          );
+        }
+        scaleFactor = requestedWeightGrams / saved.serving_weight_g;
+        loggedWeightGrams = round1(requestedWeightGrams);
+        const weightLabel = Number.isInteger(loggedWeightGrams)
+          ? `${loggedWeightGrams}g`
+          : `${loggedWeightGrams}g`;
+        entryName = `${saved.name} (${weightLabel})`;
+      } else {
+        scaleFactor = requestedServings ?? 1;
+        loggedWeightGrams =
+          saved.serving_weight_g !== null && saved.serving_weight_g !== undefined && saved.serving_weight_g > 0
+            ? round1(saved.serving_weight_g * scaleFactor)
+            : undefined;
+        entryName = scaleFactor === 1 ? saved.name : `${saved.name} (${scaleFactor}x)`;
+      }
+
+      const servings = round2(scaleFactor);
+
       const { date, timezone } = await resolveDateArg(env.DB, env, userId, args.date);
       const startTime = buildRecordedIsoTimestamp(
         date,
@@ -1739,22 +1804,22 @@ export async function dispatchTool(
         timezone,
       );
 
-      const entryName = servings === 1 ? saved.name : `${saved.name} (${servings}x)`;
       const payload: PendingNutritionPayload = {
         name: entryName,
-        calories: round1(saved.calories * servings),
-        proteinGrams: round1(saved.protein_g * servings),
-        carbsGrams: round1(saved.carbs_g * servings),
-        fatGrams: round1(saved.fat_g * servings),
-        fiberGrams: round1((saved.fiber_g ?? 0) * servings),
+        calories: round1(saved.calories * scaleFactor),
+        proteinGrams: round1(saved.protein_g * scaleFactor),
+        carbsGrams: round1(saved.carbs_g * scaleFactor),
+        fatGrams: round1(saved.fat_g * scaleFactor),
+        fiberGrams: round1((saved.fiber_g ?? 0) * scaleFactor),
+        ...(loggedWeightGrams !== undefined ? { weightGrams: loggedWeightGrams } : {}),
         ...(saved.sodium_mg !== null && saved.sodium_mg !== undefined
-          ? { sodiumMg: round1(saved.sodium_mg * servings) }
+          ? { sodiumMg: round1(saved.sodium_mg * scaleFactor) }
           : {}),
         ...(saved.saturated_fat_g !== null && saved.saturated_fat_g !== undefined
-          ? { saturatedFatGrams: round1(saved.saturated_fat_g * servings) }
+          ? { saturatedFatGrams: round1(saved.saturated_fat_g * scaleFactor) }
           : {}),
         ...(saved.sugar_g !== null && saved.sugar_g !== undefined
-          ? { sugarGrams: round1(saved.sugar_g * servings) }
+          ? { sugarGrams: round1(saved.sugar_g * scaleFactor) }
           : {}),
         ...(typeof args.mealType === "string" ? { mealType: args.mealType } : {}),
         date,

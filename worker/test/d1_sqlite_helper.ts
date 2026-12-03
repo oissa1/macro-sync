@@ -61,6 +61,7 @@ export function createTestD1(): D1Database {
     "0001_init.sql",
     "0002_multi_user_google_auth.sql",
     "0003_saved_meals_and_micros.sql",
+    "0004_portion_weights.sql",
   ]) {
     const migrationSql = readFileSync(
       resolve(__dirname, "../migrations", file),

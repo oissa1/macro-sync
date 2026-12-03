@@ -179,6 +179,8 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
       const trimmedId = item.hcRecordId.trim();
       incomingNutritionIds.add(trimmedId);
       const fiber = isFiniteNumber(item.fiberGrams) ? item.fiberGrams : 0;
+      const weightGrams =
+        isFiniteNumber(item.weightGrams) && item.weightGrams > 0 ? item.weightGrams : null;
       const sodiumMg = isFiniteNumber(item.sodiumMg) ? item.sodiumMg : null;
       const saturatedFatGrams = isFiniteNumber(item.saturatedFatGrams)
         ? item.saturatedFatGrams
@@ -189,8 +191,8 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
       statements.push(
         env.DB.prepare(
           `INSERT INTO nutrition_entries
-            (user_id, id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg, saturated_fat_g, sugar_g, source_app, deleted, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            (user_id, id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, weight_g, sodium_mg, saturated_fat_g, sugar_g, source_app, deleted, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
            ON CONFLICT(user_id, id) DO UPDATE SET
             date = excluded.date,
             start_time = excluded.start_time,
@@ -202,6 +204,7 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
             carbs_g = excluded.carbs_g,
             fat_g = excluded.fat_g,
             fiber_g = excluded.fiber_g,
+            weight_g = COALESCE(excluded.weight_g, nutrition_entries.weight_g),
             sodium_mg = excluded.sodium_mg,
             saturated_fat_g = excluded.saturated_fat_g,
             sugar_g = excluded.sugar_g,
@@ -221,6 +224,7 @@ export async function handleHealthConnectSync(request: Request, env: Env): Promi
           item.carbsGrams,
           item.fatGrams,
           fiber,
+          weightGrams,
           sodiumMg,
           saturatedFatGrams,
           sugarGrams,
@@ -493,6 +497,10 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
                   ? payload.name.trim()
                   : "Food Entry";
               const fiber = isFiniteNumber(payload.fiberGrams) ? payload.fiberGrams : 0;
+              const weightGrams =
+                isFiniteNumber(payload.weightGrams) && payload.weightGrams > 0
+                  ? payload.weightGrams
+                  : null;
               const sodiumMg = isFiniteNumber(payload.sodiumMg) ? payload.sodiumMg : null;
               const saturatedFatGrams = isFiniteNumber(payload.saturatedFatGrams)
                 ? payload.saturatedFatGrams
@@ -501,8 +509,8 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
               statements.push(
                 env.DB.prepare(
                   `INSERT INTO nutrition_entries
-                    (user_id, id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg, saturated_fat_g, sugar_g, source_app, deleted, updated_at)
-                   VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'macro-sync-pending', 0, ?)
+                    (user_id, id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, weight_g, sodium_mg, saturated_fat_g, sugar_g, source_app, deleted, updated_at)
+                   VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'macro-sync-pending', 0, ?)
                    ON CONFLICT(user_id, id) DO NOTHING`,
                 ).bind(
                   userId,
@@ -518,6 +526,7 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
                   payload.carbsGrams,
                   payload.fatGrams,
                   fiber,
+                  weightGrams,
                   sodiumMg,
                   saturatedFatGrams,
                   sugarGrams,
@@ -591,6 +600,10 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
                     ? payload.name.trim()
                     : "Food Entry";
                 const fiber = isFiniteNumber(payload.fiberGrams) ? payload.fiberGrams : 0;
+                const weightGrams =
+                  isFiniteNumber(payload.weightGrams) && payload.weightGrams > 0
+                    ? payload.weightGrams
+                    : null;
                 const sodiumMg = isFiniteNumber(payload.sodiumMg) ? payload.sodiumMg : null;
                 const saturatedFatGrams = isFiniteNumber(payload.saturatedFatGrams)
                   ? payload.saturatedFatGrams
@@ -603,8 +616,8 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
                 statements.push(
                   env.DB.prepare(
                     `INSERT INTO nutrition_entries
-                      (user_id, id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg, saturated_fat_g, sugar_g, source_app, deleted, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'macro-sync-pending', 0, ?)
+                      (user_id, id, date, start_time, end_time, name, meal_type, calories, protein_g, carbs_g, fat_g, fiber_g, weight_g, sodium_mg, saturated_fat_g, sugar_g, source_app, deleted, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'macro-sync-pending', 0, ?)
                      ON CONFLICT(user_id, id) DO NOTHING`,
                   ).bind(
                     userId,
@@ -621,6 +634,7 @@ export async function handleSyncAck(request: Request, env: Env): Promise<Respons
                     payload.carbsGrams,
                     payload.fatGrams,
                     fiber,
+                    weightGrams,
                     sodiumMg,
                     saturatedFatGrams,
                     sugarGrams,

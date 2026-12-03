@@ -10,6 +10,7 @@ export interface NutritionEntryRow {
   carbs_g: number;
   fat_g: number;
   fiber_g: number | null;
+  weight_g: number | null;
   sodium_mg: number | null;
   saturated_fat_g: number | null;
   sugar_g: number | null;
@@ -30,6 +31,7 @@ export interface SyncNutritionItem {
   carbsGrams: number;
   fatGrams: number;
   fiberGrams?: number;
+  weightGrams?: number;
   sodiumMg?: number;
   saturatedFatGrams?: number;
   sugarGrams?: number;
@@ -41,6 +43,7 @@ export interface SavedMealRow {
   id: string;
   name: string;
   serving_label: string | null;
+  serving_weight_g: number | null;
   calories: number;
   protein_g: number;
   carbs_g: number;
@@ -125,6 +128,7 @@ export interface PendingNutritionPayload {
   carbsGrams: number;
   fatGrams: number;
   fiberGrams: number;
+  weightGrams?: number;
   sodiumMg?: number;
   saturatedFatGrams?: number;
   sugarGrams?: number;
@@ -149,6 +153,7 @@ export interface PendingUpdateNutritionPayload {
   carbsGrams: number;
   fatGrams: number;
   fiberGrams?: number;
+  weightGrams?: number;
   sodiumMg?: number;
   saturatedFatGrams?: number;
   sugarGrams?: number;
