@@ -1,5 +1,8 @@
 package com.omarissa.macrosync.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -39,6 +42,7 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -85,10 +89,13 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -109,6 +116,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -196,6 +204,8 @@ private fun MacroSyncScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showQuickAddSheet by rememberSaveable { mutableStateOf(false) }
 
@@ -294,6 +304,13 @@ private fun MacroSyncScreen(
                             "application/octet-stream"
                         )
                     )
+                },
+                onCopyMcpUrl = { mcpUrl ->
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("MacroSync MCP URL", mcpUrl))
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("Copied MCP URL to clipboard")
+                    }
                 }
             )
         } else {
@@ -526,7 +543,8 @@ private fun SettingsContent(
     onSaveUrl: () -> Unit,
     onGrantPermissions: () -> Unit,
     onToggleBackgroundSync: (Boolean) -> Unit,
-    onPickExport: () -> Unit
+    onPickExport: () -> Unit,
+    onCopyMcpUrl: (String) -> Unit
 ) {
     Column(
         modifier = modifier,
@@ -538,6 +556,11 @@ private fun SettingsContent(
             onSignOutClick = onSignOutClick,
             onUrlChange = onUrlChange,
             onSaveUrl = onSaveUrl
+        )
+
+        McpConnectionCard(
+            serverUrl = state.serverUrl,
+            onCopyMcpUrl = onCopyMcpUrl
         )
 
         PermissionsCard(
@@ -556,6 +579,100 @@ private fun SettingsContent(
             lastImportResult = state.lastImportResult,
             onPickExport = onPickExport
         )
+    }
+}
+
+@Composable
+private fun McpConnectionCard(
+    serverUrl: String,
+    onCopyMcpUrl: (String) -> Unit
+) {
+    val baseUrl = SettingsStore.normalizeServerUrl(serverUrl).ifBlank { SettingsStore.DEFAULT_SERVER_URL }
+    val mcpUrl = "$baseUrl/mcp"
+    var showInstructions by rememberSaveable { mutableStateOf(false) }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Connect AI Assistant (MCP)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "Add this MCP server URL to Gemini, Claude, or ChatGPT, then sign in with the same Google account.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = mcpUrl,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            FilledTonalButton(
+                onClick = { onCopyMcpUrl(mcpUrl) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.size(8.dp))
+                Text("Copy MCP URL")
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showInstructions = !showInstructions }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "How to connect",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Icon(
+                    imageVector = if (showInstructions) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (showInstructions) "Hide instructions" else "Show instructions",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            AnimatedVisibility(visible = showInstructions) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "• Gemini: Settings → Connected Apps / MCP Servers → Add server → paste URL.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "• Claude: Settings → Connectors → Add custom connector → paste URL.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "• ChatGPT: Settings → Apps & Connectors (Developer Mode) → Create → paste URL.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
 }
 
