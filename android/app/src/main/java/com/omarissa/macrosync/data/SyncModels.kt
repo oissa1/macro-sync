@@ -244,6 +244,7 @@ data class StatusSummary(
     val consumed: MacroTotals? = null,
     val target: MacroTotals? = null,
     val baseTarget: MacroTotals? = null,
+    val targetsByDayOfWeek: Map<Int, MacroTotals> = emptyMap(),
     val targetOverrides: TargetOverridesDto = TargetOverridesDto(),
     val fiberGoalGrams: Double = 30.0,
     val expenditureKcal: Double? = null,
@@ -484,6 +485,12 @@ object FlexibleParsers {
         val fiberGoalGrams = root.firstDouble("fiberGoalGrams", "todayTargetFiberGrams")
             ?: targetOverrides.fiberGrams
             ?: 30.0
+        val targetsByDayOfWeekObj = root["targetsByDayOfWeek"] as? JsonObject
+        val targetsByDayOfWeek = targetsByDayOfWeekObj?.entries?.mapNotNull { (key, elem) ->
+            val dow = key.toIntOrNull() ?: return@mapNotNull null
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            dow to obj.toMacroTotals()
+        }?.toMap() ?: emptyMap()
 
         return StatusSummary(
             ok = root["ok"]?.jsonPrimitive?.booleanOrNull ?: true,
@@ -493,6 +500,7 @@ object FlexibleParsers {
             consumed = consumedObj?.toMacroTotals() ?: flatConsumed,
             target = targetObj?.toMacroTotals() ?: flatTarget,
             baseTarget = baseTargetObj?.toMacroTotals(),
+            targetsByDayOfWeek = targetsByDayOfWeek,
             targetOverrides = targetOverrides,
             fiberGoalGrams = fiberGoalGrams,
             expenditureKcal = expenditureKcal,

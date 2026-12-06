@@ -166,7 +166,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "log_food",
     title: "Log Food Entry",
     description:
-      "Queues a food entry to be written to Health Connect by the Android companion app (so MacroFactor imports it) and returns updated remaining macros for the day.",
+      "Queues a food entry to be written to Health Connect by the Android companion app (so MacroFactor imports it) and returns updated remaining macros for the day. Call EITHER log_saved_meal OR log_food once per meal — never call both for the same item.",
     scope: "macros:write",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
@@ -362,7 +362,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "log_saved_meal",
     title: "Log Saved Meal",
     description:
-      "Looks up a saved meal by id or case-insensitive exact/substring name, scales all macros and micronutrients by servings (default 1) or by weightGrams (if the saved meal has servingWeightGrams set), and queues a Health Connect nutrition write.",
+      "Looks up a saved meal by id or case-insensitive exact/substring name, scales all macros and micronutrients by servings (default 1) or by weightGrams (if the saved meal has servingWeightGrams set), and queues a Health Connect nutrition write. Call EITHER log_saved_meal OR log_food once per meal — never call both for the same item.",
     scope: "macros:write",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
@@ -540,6 +540,66 @@ async function getPendingNutritionForDate(
     }
   }
   return out;
+}
+
+const DEDUP_WINDOW_MS = 15_000;
+
+function extractNameTokens(name: string): Set<string> {
+  const cleaned = name
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  if (!cleaned) return new Set();
+  return new Set(cleaned.split(/\s+/).filter((t) => t.length > 0 && !/^\d+(?:g|oz|ml|x)$/.test(t)));
+}
+
+function namesLookRelated(a: string, b: string): boolean {
+  const tokensA = extractNameTokens(a);
+  const tokensB = extractNameTokens(b);
+  if (tokensA.size === 0 || tokensB.size === 0) return true;
+  let overlap = 0;
+  for (const t of tokensA) {
+    if (tokensB.has(t)) overlap++;
+  }
+  const minRequired = Math.min(2, Math.min(tokensA.size, tokensB.size));
+  return overlap >= minRequired;
+}
+
+async function findRecentDuplicatePendingNutrition(
+  db: D1Database,
+  userId: string,
+  candidate: PendingNutritionPayload,
+): Promise<{ id: string; payload: PendingNutritionPayload } | null> {
+  const cutoffIso = new Date(Date.now() - DEDUP_WINDOW_MS).toISOString();
+  const rows = await db
+    .prepare(
+      `SELECT id, payload_json
+       FROM pending_writes
+       WHERE user_id = ? AND kind = 'nutrition' AND status = 'pending' AND created_at >= ?
+       ORDER BY created_at DESC`,
+    )
+    .bind(userId, cutoffIso)
+    .all<Pick<PendingWriteRow, "id" | "payload_json">>();
+
+  for (const row of rows.results ?? []) {
+    try {
+      const parsed = JSON.parse(row.payload_json) as PendingNutritionPayload;
+      if (
+        parsed.date === candidate.date &&
+        namesLookRelated(parsed.name ?? "", candidate.name) &&
+        Math.abs((Number(parsed.calories) || 0) - candidate.calories) <= 2 &&
+        Math.abs((Number(parsed.proteinGrams) || 0) - candidate.proteinGrams) <= 1.5 &&
+        Math.abs((Number(parsed.carbsGrams) || 0) - candidate.carbsGrams) <= 1.5 &&
+        Math.abs((Number(parsed.fatGrams) || 0) - candidate.fatGrams) <= 1.5
+      ) {
+        return { id: row.id, payload: parsed };
+      }
+    } catch {
+      // ignore malformed
+    }
+  }
+  return null;
 }
 
 async function buildDaySummary(
@@ -1088,6 +1148,30 @@ export async function dispatchTool(
         date,
         startTime,
       };
+
+      const dup = await findRecentDuplicatePendingNutrition(env.DB, userId, payload);
+      if (dup) {
+        logInfo("mcp_log_food_deduplicated", {
+          userId,
+          existingId: dup.id,
+          tool: name,
+          date,
+        });
+        const updatedSummary = await buildDaySummary(env.DB, env, userId, date, timezone);
+        return {
+          queued: false,
+          deduplicated: true,
+          pendingWriteId: dup.id,
+          entry: dup.payload,
+          note: "Skipped duplicate: a matching food entry was already queued moments ago.",
+          updatedDay: {
+            date,
+            consumed: updatedSummary.consumed,
+            target: updatedSummary.target,
+            remaining: updatedSummary.remaining,
+          },
+        };
+      }
 
       const id = crypto.randomUUID();
       const nowIso = new Date().toISOString();
@@ -1851,6 +1935,27 @@ export async function dispatchTool(
         date,
         startTime,
       };
+
+      const dup = await findRecentDuplicatePendingNutrition(env.DB, userId, payload);
+      if (dup) {
+        logInfo("mcp_log_food_deduplicated", {
+          userId,
+          existingId: dup.id,
+          tool: name,
+          date,
+        });
+        const updatedDaySummary = await buildDaySummary(env.DB, env, userId, date, timezone);
+        return {
+          status: "deduplicated",
+          deduplicated: true,
+          id: dup.id,
+          meal: formatSavedMeal(saved),
+          servings,
+          entry: dup.payload,
+          note: "Skipped duplicate: a matching food entry was already queued moments ago.",
+          updatedDaySummary,
+        };
+      }
 
       const id = crypto.randomUUID();
       const nowIso = new Date().toISOString();

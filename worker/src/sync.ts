@@ -695,7 +695,7 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
   const todayDate = formatDateInTimezone(new Date(), timezone);
   const dayOfWeek = getDayOfWeekMon0(todayDate);
 
-  const [metaRows, todayAgg, pendingRows, targetRow, latestExp, latestWeight, syncQueue] =
+  const [metaRows, todayAgg, pendingRows, targetRowsRes, latestExp, latestWeight, syncQueue] =
     await Promise.all([
       env.DB.prepare(
         "SELECT key, value FROM sync_meta WHERE user_id = ? AND key IN ('last_hc_sync_at', 'last_xlsx_import_at', ?)",
@@ -740,9 +740,9 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
           payload_json: string;
           hc_record_id: string | null;
         }>(),
-      env.DB.prepare("SELECT * FROM daily_targets WHERE user_id = ? AND day_of_week = ?")
-        .bind(userId, dayOfWeek)
-        .first<DailyTargetRow>(),
+      env.DB.prepare("SELECT * FROM daily_targets WHERE user_id = ?")
+        .bind(userId)
+        .all<DailyTargetRow>(),
       env.DB.prepare(
         `SELECT expenditure_kcal, trend_weight_kg
          FROM expenditure_history
@@ -801,7 +801,34 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
   const expenditureKcal = latestExp?.expenditure_kcal ?? null;
   const targetOverrides = parseTargetOverridesJson(metaMap.get(TARGET_OVERRIDES_META_KEY));
   const fiberGoalGrams = getEffectiveFiberGoal(targetOverrides);
-  const effectiveTarget = applyTargetOverrides(targetRow ?? null, targetOverrides);
+  const targetRowsByDow = new Map<number, DailyTargetRow>();
+  for (const r of targetRowsRes.results ?? []) {
+    targetRowsByDow.set(r.day_of_week, r);
+  }
+  const targetRow = targetRowsByDow.get(dayOfWeek) ?? null;
+  const targetsByDayOfWeek: Record<
+    string,
+    {
+      calories: number;
+      proteinGrams: number;
+      carbsGrams: number;
+      fatGrams: number;
+      fiberGrams: number;
+    }
+  > = {};
+  for (let dow = 0; dow <= 6; dow++) {
+    const eff = applyTargetOverrides(targetRowsByDow.get(dow) ?? null, targetOverrides);
+    if (eff) {
+      targetsByDayOfWeek[String(dow)] = {
+        calories: eff.calories,
+        proteinGrams: eff.proteinGrams,
+        carbsGrams: eff.carbsGrams,
+        fatGrams: eff.fatGrams,
+        fiberGrams: eff.fiberGrams,
+      };
+    }
+  }
+  const effectiveTarget = applyTargetOverrides(targetRow, targetOverrides);
   const baseTarget = targetRow
     ? {
         calories: Math.round(targetRow.calories * 10) / 10,
@@ -839,6 +866,7 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
     },
     target,
     baseTarget,
+    targetsByDayOfWeek,
     targetOverrides,
     fiberGoalGrams,
     latestWeightKg,

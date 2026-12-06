@@ -3453,4 +3453,150 @@ describe("MCP delete_food & edit_food Tools + Sync Ack", () => {
     const delMealJson = (await delMealRes.json()) as { deleted: boolean };
     expect(delMealJson.deleted).toBe(true);
   });
+
+  it("deduplicates rapid log_food + log_saved_meal calls and returns targetsByDayOfWeek in GET /api/status", async () => {
+    const env = createTestEnv();
+    const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env, DEFAULT_USER);
+
+    // Configure Mon (dow=0) & Thu (dow=3) targets + all other days
+    await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "update_targets_and_expenditure",
+          arguments: {
+            targets: [
+              { dayOfWeek: 0, calories: 2100, proteinGrams: 130, carbsGrams: 200, fatGrams: 85 },
+              { dayOfWeek: 1, calories: 3258, proteinGrams: 128, carbsGrams: 449, fatGrams: 105 },
+              { dayOfWeek: 3, calories: 2100, proteinGrams: 130, carbsGrams: 200, fatGrams: 85 },
+            ],
+          },
+        },
+      }),
+    });
+
+    // Save meal
+    await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "save_meal",
+          arguments: {
+            name: "Natural Delights Medjool Dates",
+            servingWeightGrams: 34,
+            calories: 94,
+            proteinGrams: 0.7,
+            carbsGrams: 25.5,
+            fatGrams: 0,
+            fiberGrams: 2.6,
+          },
+        },
+      }),
+    });
+
+    // Simulate Gemini calling log_food and immediately calling log_saved_meal for the same meal
+    const res1 = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "log_food",
+          arguments: {
+            name: "Natural Delights Organic Pitted Medjool Dates",
+            calories: 94,
+            proteinGrams: 0.9,
+            carbsGrams: 25.5,
+            fatGrams: 0,
+            fiberGrams: 2.6,
+            weightGrams: 34,
+            date: "2026-12-06",
+          },
+        },
+      }),
+    });
+    const json1 = (await res1.json()) as {
+      result: { structuredContent: { queued: boolean; pendingWriteId: string } };
+    };
+    expect(json1.result.structuredContent.queued).toBe(true);
+
+    const res2 = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "log_saved_meal",
+          arguments: {
+            name: "Natural Delights Medjool Dates",
+            weightGrams: 34,
+            date: "2026-12-06",
+          },
+        },
+      }),
+    });
+    const json2 = (await res2.json()) as {
+      result: { structuredContent: { status: string; deduplicated: boolean; id: string } };
+    };
+    expect(json2.result.structuredContent.status).toBe("deduplicated");
+    expect(json2.result.structuredContent.deduplicated).toBe(true);
+    expect(json2.result.structuredContent.id).toBe(json1.result.structuredContent.pendingWriteId);
+
+    // Only 1 entry should exist in food log for 2026-12-06
+    const logRes = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: { name: "get_food_log", arguments: { date: "2026-12-06" } },
+      }),
+    });
+    const logJson = (await logRes.json()) as {
+      result: { structuredContent: { pendingEntries: Array<{ name: string }> } };
+    };
+    expect(logJson.result.structuredContent.pendingEntries).toHaveLength(1);
+
+    // Verify GET /api/status returns targetsByDayOfWeek keyed by 0..6
+    const statusRes = await invoke(env, "/api/status", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${deviceToken}` },
+    });
+    expect(statusRes.status).toBe(200);
+    const statusJson = (await statusRes.json()) as {
+      targetsByDayOfWeek: Record<string, { calories: number; proteinGrams: number }>;
+    };
+    expect(statusJson.targetsByDayOfWeek["0"]?.calories).toBe(2100);
+    expect(statusJson.targetsByDayOfWeek["1"]?.calories).toBe(3258);
+    expect(statusJson.targetsByDayOfWeek["3"]?.calories).toBe(2100);
+  });
 });

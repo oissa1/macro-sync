@@ -1039,6 +1039,21 @@ private fun SetupBannerCard(
 
 @Composable
 private fun LiveStatusCard(state: MainUiState) {
+    val zoneId = ZoneId.systemDefault()
+    val today = LocalDate.now(zoneId)
+    val selectedDate = today.plusDays(state.selectedDayOffset.toLong())
+    val selectedDowMon0 = selectedDate.dayOfWeek.value - 1
+    val cardTitle = when (state.selectedDayOffset) {
+        0 -> "Today's Macros"
+        -1 -> "Yesterday's Macros"
+        else -> "${state.selectedDateLabel} Macros"
+    }
+    val dateBadge = if (state.selectedDayOffset == 0 && !state.status?.date.isNullOrBlank()) {
+        state.status?.date.orEmpty()
+    } else {
+        selectedDate.toString()
+    }
+
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -1050,15 +1065,15 @@ private fun LiveStatusCard(state: MainUiState) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Today's Macros",
+                    text = cardTitle,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 if (state.isRefreshingStatus) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else if (!state.status?.date.isNullOrBlank()) {
+                } else {
                     Text(
-                        text = state.status?.date.orEmpty(),
+                        text = dateBadge,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1080,10 +1095,26 @@ private fun LiveStatusCard(state: MainUiState) {
                     )
                 }
 
-                val consumed = state.status?.consumed
-                val target = state.status?.target
+                val entriesSum = if (state.todayEntries.isNotEmpty() || state.selectedDayOffset < 0) {
+                    MacroTotals(
+                        calories = state.todayEntries.sumOf { it.calories },
+                        proteinGrams = state.todayEntries.sumOf { it.proteinGrams },
+                        carbsGrams = state.todayEntries.sumOf { it.carbsGrams },
+                        fatGrams = state.todayEntries.sumOf { it.fatGrams },
+                        fiberGrams = state.todayEntries.sumOf { it.fiberGrams }
+                    )
+                } else {
+                    null
+                }
+                val consumed = if (state.selectedDayOffset == 0) {
+                    state.status?.consumed ?: entriesSum
+                } else {
+                    entriesSum
+                }
+                val target = state.status?.targetsByDayOfWeek?.get(selectedDowMon0)
+                    ?: if (state.selectedDayOffset == 0) state.status?.target else null
                 val fiberGoalGrams = state.status?.fiberGoalGrams ?: DEFAULT_DAILY_FIBER_GOAL_GRAMS
-                if (consumed != null || target != null) {
+                if (state.selectedDayOffset < 0 || consumed != null || target != null) {
                     MacroProgressSection(
                         consumed = consumed,
                         target = target,
@@ -1401,19 +1432,35 @@ private fun FoodEntryRow(
     }
 }
 
+private val TRAILING_WEIGHT_GRAMS_REGEX = Regex("""\s*\((\d+(?:\.\d+)?)\s*g\)\s*$""", RegexOption.IGNORE_CASE)
+
+internal fun extractTrailingWeightGrams(rawName: String): Pair<String, Double?> {
+    val match = TRAILING_WEIGHT_GRAMS_REGEX.find(rawName) ?: return rawName to null
+    val weight = match.groupValues.getOrNull(1)?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+        ?: return rawName to null
+    val cleanName = rawName.removeRange(match.range).trim().ifEmpty { rawName }
+    return cleanName to weight
+}
+
 @Composable
 private fun EditFoodEntryDialog(
     entry: TodayFoodEntry,
     onDismiss: () -> Unit,
     onSave: (name: String, calories: Double, protein: Double, carbs: Double, fat: Double, fiber: Double) -> Unit
 ) {
-    var name by remember(entry.hcRecordId) { mutableStateOf(entry.name) }
+    val (cleanName, initialWeight) = remember(entry.hcRecordId) { extractTrailingWeightGrams(entry.name) }
+    var name by remember(entry.hcRecordId) { mutableStateOf(cleanName) }
+    var weight by remember(entry.hcRecordId) {
+        mutableStateOf(initialWeight?.let { formatEditableNumber(it) } ?: "")
+    }
     var calories by remember(entry.hcRecordId) { mutableStateOf(formatEditableNumber(entry.calories)) }
     var protein by remember(entry.hcRecordId) { mutableStateOf(formatEditableNumber(entry.proteinGrams)) }
     var carbs by remember(entry.hcRecordId) { mutableStateOf(formatEditableNumber(entry.carbsGrams)) }
     var fat by remember(entry.hcRecordId) { mutableStateOf(formatEditableNumber(entry.fatGrams)) }
     var fiber by remember(entry.hcRecordId) { mutableStateOf(formatEditableNumber(entry.fiberGrams)) }
 
+    val parsedWeight = if (weight.isBlank()) null else weight.trim().toDoubleOrNull()
+    val weightValid = weight.isBlank() || (parsedWeight != null && parsedWeight.isFinite() && parsedWeight > 0.0)
     val parsedCalories = calories.trim().toDoubleOrNull()
     val parsedProtein = protein.trim().toDoubleOrNull()
     val parsedCarbs = carbs.trim().toDoubleOrNull()
@@ -1421,6 +1468,7 @@ private fun EditFoodEntryDialog(
     val parsedFiber = if (fiber.isBlank()) 0.0 else fiber.trim().toDoubleOrNull()
 
     val canSave = name.isNotBlank() &&
+        weightValid &&
         parsedCalories != null && parsedCalories.isFinite() && parsedCalories >= 0.0 &&
         parsedProtein != null && parsedProtein.isFinite() && parsedProtein >= 0.0 &&
         parsedCarbs != null && parsedCarbs.isFinite() && parsedCarbs >= 0.0 &&
@@ -1442,14 +1490,46 @@ private fun EditFoodEntryDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = calories,
-                    onValueChange = { calories = it },
-                    label = { Text("Calories (kcal)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = calories,
+                        onValueChange = { calories = it },
+                        label = { Text("Calories (kcal)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = weight,
+                        onValueChange = { newWeightStr ->
+                            weight = newWeightStr
+                            val baseWeight = initialWeight?.takeIf { it > 0.0 } ?: return@OutlinedTextField
+                            val newWeightVal = newWeightStr.trim().toDoubleOrNull()
+                                ?.takeIf { it.isFinite() && it > 0.0 } ?: return@OutlinedTextField
+                            val ratio = newWeightVal / baseWeight
+                            calories = formatEditableNumber(entry.calories * ratio)
+                            protein = formatEditableNumber(entry.proteinGrams * ratio)
+                            carbs = formatEditableNumber(entry.carbsGrams * ratio)
+                            fat = formatEditableNumber(entry.fatGrams * ratio)
+                            fiber = formatEditableNumber(entry.fiberGrams * ratio)
+                        },
+                        label = { Text("Weight (g, opt)") },
+                        isError = !weightValid,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (initialWeight != null && initialWeight > 0.0 && parsedWeight != null && parsedWeight > 0.0 && abs(parsedWeight - initialWeight) > 0.05) {
+                    Text(
+                        text = "Macros scaled from ${formatEditableNumber(initialWeight)}g → ${formatEditableNumber(parsedWeight)}g",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1499,8 +1579,13 @@ private fun EditFoodEntryDialog(
                 enabled = canSave,
                 onClick = {
                     if (canSave) {
+                        val finalName = if (parsedWeight != null && parsedWeight > 0.0) {
+                            "${name.trim()} (${formatEditableNumber(parsedWeight)}g)"
+                        } else {
+                            name.trim()
+                        }
                         onSave(
-                            name.trim(),
+                            finalName,
                             parsedCalories!!,
                             parsedProtein!!,
                             parsedCarbs!!,
