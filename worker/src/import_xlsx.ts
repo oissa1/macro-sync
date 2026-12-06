@@ -180,7 +180,7 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
   const explicitProgramDows = new Set<number>();
   const expenditureByDate = new Map<string, ParsedExpenditure>();
   const weightsByDate = new Map<string, number>();
-  const savedMealsById = new Map<string, ParsedSavedMeal>();
+  const savedMealsBySlug = new Map<string, ParsedSavedMeal>();
 
   // Track latest date per day-of-week when inferring targets from dated rows or versioned program sheets
   const latestTargetDateByDow = new Map<number, string>();
@@ -235,11 +235,17 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
       ]);
       const calCol = findColumn(headers, [(h) => h.includes("calorie") || h === "kcal"]);
       const proCol = findColumn(headers, [(h) => h.includes("protein")]);
-      const carbCol = findColumn(headers, [(h) => h.includes("carb")]);
+      const carbCol = findColumn(headers, [
+        (h) => h === "carbs g" || h === "carbs" || h === "carbohydrates g" || h === "carbohydrates",
+        (h) => h.includes("carb") && !h.includes("minus") && !h.includes("net"),
+      ]);
       const fatCol = findColumn(headers, [
         (h) => h === "fat g" || h === "fat" || (h.startsWith("fat ") && !h.includes("saturated")),
       ]);
-      const fiberCol = findColumn(headers, [(h) => h.includes("fiber")]);
+      const fiberCol = findColumn(headers, [
+        (h) => h === "fiber g" || h === "fiber" || h === "dietary fiber g" || h === "dietary fiber",
+        (h) => h.includes("fiber") && !h.includes("carb") && !h.includes("minus") && !h.includes("net"),
+      ]);
       const sodiumCol = findColumn(headers, [(h) => h.includes("sodium")]);
       const satFatCol = findColumn(headers, [(h) => h.includes("saturated fat")]);
       const sugarCol = findColumn(headers, [(h) => h.includes("sugar")]);
@@ -273,8 +279,9 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
           const rawSatFat = satFatCol ? parseNumber(row[satFatCol]) : null;
           const rawSugar = sugarCol ? parseNumber(row[sugarCol]) : null;
 
-          const id = `mf-recipe-${slugifyMealName(name)}`;
-          savedMealsById.set(id, {
+          const slug = slugifyMealName(name);
+          const id = `mf-recipe-${slug}`;
+          savedMealsBySlug.set(slug, {
             id,
             name,
             servingLabel: "1 serving",
@@ -309,11 +316,17 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
       ]);
       const calCol = findColumn(headers, [(h) => h.includes("calorie") || h === "kcal"]);
       const proCol = findColumn(headers, [(h) => h.includes("protein")]);
-      const carbCol = findColumn(headers, [(h) => h.includes("carb")]);
+      const carbCol = findColumn(headers, [
+        (h) => h === "carbs g" || h === "carbs" || h === "carbohydrates g" || h === "carbohydrates",
+        (h) => h.includes("carb") && !h.includes("minus") && !h.includes("net"),
+      ]);
       const fatCol = findColumn(headers, [
         (h) => h === "fat g" || h === "fat" || (h.startsWith("fat ") && !h.includes("saturated")),
       ]);
-      const fiberCol = findColumn(headers, [(h) => h.includes("fiber")]);
+      const fiberCol = findColumn(headers, [
+        (h) => h === "fiber g" || h === "fiber" || h === "dietary fiber g" || h === "dietary fiber",
+        (h) => h.includes("fiber") && !h.includes("carb") && !h.includes("minus") && !h.includes("net"),
+      ]);
       const sodiumCol = findColumn(headers, [(h) => h.includes("sodium")]);
       const satFatCol = findColumn(headers, [(h) => h.includes("saturated fat")]);
       const sugarCol = findColumn(headers, [(h) => h.includes("sugar")]);
@@ -359,8 +372,13 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
             servingLabel = `${qtyVal} serving`;
           }
 
-          const id = `mf-custom-${slugifyMealName(name)}`;
-          savedMealsById.set(id, {
+          const slug = slugifyMealName(name);
+          // MacroFactor exports recipes in both Recipes and Custom Foods; prefer Recipes entry if present.
+          if (savedMealsBySlug.has(slug)) {
+            continue;
+          }
+          const id = `mf-custom-${slug}`;
+          savedMealsBySlug.set(slug, {
             id,
             name,
             servingLabel,
@@ -629,7 +647,7 @@ export function parseMacroFactorWorkbook(bytes: Uint8Array, filename?: string): 
     targets,
     expenditureByDate,
     weightsByDate,
-    savedMeals: Array.from(savedMealsById.values()),
+    savedMeals: Array.from(savedMealsBySlug.values()),
   };
 }
 
@@ -751,6 +769,15 @@ export async function handleMacroFactorImport(request: Request, env: Env): Promi
   }
 
   for (const meal of parsed.savedMeals) {
+    if (meal.source === "macrofactor_recipe" && meal.id.startsWith("mf-recipe-")) {
+      const legacyCustomId = `mf-custom-${meal.id.slice("mf-recipe-".length)}`;
+      statements.push(
+        env.DB.prepare("DELETE FROM saved_meals WHERE user_id = ? AND id = ?").bind(
+          userId,
+          legacyCustomId,
+        ),
+      );
+    }
     statements.push(
       env.DB.prepare(
         `INSERT INTO saved_meals

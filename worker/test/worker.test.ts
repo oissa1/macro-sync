@@ -3602,4 +3602,79 @@ describe("MCP delete_food & edit_food Tools + Sync Ack", () => {
     expect(statusJson.targetsByDayOfWeek["1"]?.calories).toBe(3258);
     expect(statusJson.targetsByDayOfWeek["3"]?.calories).toBe(2100);
   });
+
+  it("ignores 'Carbs Minus Fiber (g)' when picking fiberCol/carbCol and deduplicates matching Recipes vs Custom Foods", async () => {
+    const env = createTestEnv();
+    const { deviceToken } = await signInMobileUser(env, DEFAULT_USER);
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet([
+        {
+          "Recipe Name": "Hajar's Cookies",
+          "Serving Qty": 1,
+          "Serving Weight (g)": 65.9,
+          "Calories (kcal)": 327.5,
+          "Protein (g)": 3.9,
+          "Carbs Minus Fiber (g)": 43.4,
+          "Carbs (g)": 44,
+          "Fat (g)": 15.9,
+          "Fiber (g)": 0.6,
+        },
+      ]),
+      "Recipes",
+    );
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet([
+        {
+          "Food Name": "Hajar's Cookies",
+          "Serving Qty": 1,
+          "Serving Size": "serving",
+          "Serving Weight (g)": 65.9,
+          "Calories (kcal)": 328,
+          "Protein (g)": 4,
+          "Carbs (g)": 44,
+          "Fat (g)": 16,
+          "Fiber (g)": 0.6,
+        },
+      ]),
+      "Custom Foods",
+    );
+
+    const bytes = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+    const importRes = await invoke(env, "/api/import/macrofactor-xlsx", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "X-Filename": "MacroFactor-Test.xlsx",
+      },
+      body: bytes,
+    });
+    expect(importRes.status).toBe(200);
+    const importJson = (await importRes.json()) as { savedMealsImported: number };
+    expect(importJson.savedMealsImported).toBe(1);
+
+    const mealsRes = await invoke(env, "/api/saved-meals", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${deviceToken}` },
+    });
+    const mealsJson = (await mealsRes.json()) as {
+      meals: Array<{
+        id: string;
+        name: string;
+        calories: number;
+        carbsGrams: number;
+        fiberGrams: number;
+        source: string;
+      }>;
+    };
+    expect(mealsJson.meals).toHaveLength(1);
+    expect(mealsJson.meals[0]?.name).toBe("Hajar's Cookies");
+    expect(mealsJson.meals[0]?.carbsGrams).toBe(44);
+    expect(mealsJson.meals[0]?.fiberGrams).toBe(0.6);
+    expect(mealsJson.meals[0]?.source).toBe("macrofactor_recipe");
+  });
 });
