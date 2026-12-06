@@ -229,7 +229,7 @@ class SyncModelsTest {
         assertEquals(215.0, status.target!!.carbsGrams, 0.001)
         assertEquals(72.5, status.target!!.fatGrams, 0.001)
         assertEquals(2710.0, status.expenditureKcal!!, 0.001)
-        assertEquals(80.8, status.latestWeightKg!!, 0.001)
+        assertEquals(81.15, status.latestWeightKg!!, 0.001)
         assertEquals(2, status.pendingWritesCount)
         assertEquals("2026-12-02T08:30:00Z", status.lastSyncAt)
     }

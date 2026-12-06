@@ -427,8 +427,8 @@ object FlexibleParsers {
             ?: expenditureObj?.firstString("date")
 
         val weightObj = (root["latestWeight"] as? JsonObject) ?: (root["weight"] as? JsonObject)
-        val latestWeightKg = root.firstDouble("latestTrendWeightKg", "latestWeightKg", "weightKg")
-            ?: weightObj?.firstDouble("weightKg", "weight_kg", "scaleWeightKg", "trendWeightKg")
+        val latestWeightKg = root.firstDouble("latestWeightKg", "weightKg", "latestTrendWeightKg")
+            ?: weightObj?.firstDouble("scaleWeightKg", "weightKg", "weight_kg", "trendWeightKg")
 
         val syncQueueObj = root["syncQueue"] as? JsonObject
         val failedWritesList = (syncQueueObj?.get("failedWrites") as? JsonArray)?.mapNotNull { elem ->

@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -87,11 +88,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -433,8 +437,30 @@ private fun HomeContent(
     onEditEntry: (TodayFoodEntry, String, Double, Double, Double, Double, Double) -> Unit,
     onDeleteEntry: (TodayFoodEntry) -> Unit
 ) {
+    val swipeThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
+    val currentStepDate by rememberUpdatedState(onStepDate)
+    val canBack by rememberUpdatedState(state.canStepBackward)
+    val canForward by rememberUpdatedState(state.canStepForward)
+
     Column(
-        modifier = modifier,
+        modifier = modifier.pointerInput(Unit) {
+            var totalDragX = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { totalDragX = 0f },
+                onDragCancel = { totalDragX = 0f },
+                onHorizontalDrag = { _, dragAmount ->
+                    totalDragX += dragAmount
+                },
+                onDragEnd = {
+                    if (totalDragX > swipeThresholdPx && canBack) {
+                        currentStepDate(-1)
+                    } else if (totalDragX < -swipeThresholdPx && canForward) {
+                        currentStepDate(1)
+                    }
+                    totalDragX = 0f
+                }
+            )
+        },
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         if (!state.isSignedIn || !state.permissions.allCoreGranted) {
