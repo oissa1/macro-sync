@@ -602,6 +602,56 @@ async function findRecentDuplicatePendingNutrition(
   return null;
 }
 
+const TRAILING_WEIGHT_SUFFIX_REGEX = /\(\d+(?:\.\d+)?\s*g\)\s*$/i;
+
+async function mergeDuplicatePendingPayload(
+  db: D1Database,
+  userId: string,
+  dup: { id: string; payload: PendingNutritionPayload },
+  incoming: PendingNutritionPayload,
+): Promise<PendingNutritionPayload> {
+  const merged: PendingNutritionPayload = { ...dup.payload };
+  let changed = false;
+
+  if (merged.weightGrams === undefined && incoming.weightGrams !== undefined) {
+    merged.weightGrams = incoming.weightGrams;
+    if (!TRAILING_WEIGHT_SUFFIX_REGEX.test(merged.name)) {
+      const wLabel = Number.isInteger(merged.weightGrams)
+        ? `${merged.weightGrams}g`
+        : `${round1(merged.weightGrams)}g`;
+      merged.name = `${merged.name} (${wLabel})`;
+    }
+    changed = true;
+  }
+
+  if (merged.sodiumMg === undefined && incoming.sodiumMg !== undefined) {
+    merged.sodiumMg = incoming.sodiumMg;
+    changed = true;
+  }
+  if (merged.saturatedFatGrams === undefined && incoming.saturatedFatGrams !== undefined) {
+    merged.saturatedFatGrams = incoming.saturatedFatGrams;
+    changed = true;
+  }
+  if (merged.sugarGrams === undefined && incoming.sugarGrams !== undefined) {
+    merged.sugarGrams = incoming.sugarGrams;
+    changed = true;
+  }
+
+  if (changed) {
+    const nowIso = new Date().toISOString();
+    await db
+      .prepare(
+        `UPDATE pending_writes
+         SET payload_json = ?, updated_at = ?
+         WHERE id = ? AND user_id = ? AND status = 'pending'`,
+      )
+      .bind(JSON.stringify(merged), nowIso, dup.id, userId)
+      .run();
+  }
+
+  return merged;
+}
+
 async function buildDaySummary(
   db: D1Database,
   env: Env,
@@ -1151,6 +1201,7 @@ export async function dispatchTool(
 
       const dup = await findRecentDuplicatePendingNutrition(env.DB, userId, payload);
       if (dup) {
+        const mergedEntry = await mergeDuplicatePendingPayload(env.DB, userId, dup, payload);
         logInfo("mcp_log_food_deduplicated", {
           userId,
           existingId: dup.id,
@@ -1162,7 +1213,7 @@ export async function dispatchTool(
           queued: false,
           deduplicated: true,
           pendingWriteId: dup.id,
-          entry: dup.payload,
+          entry: mergedEntry,
           note: "Skipped duplicate: a matching food entry was already queued moments ago.",
           updatedDay: {
             date,
@@ -1938,6 +1989,7 @@ export async function dispatchTool(
 
       const dup = await findRecentDuplicatePendingNutrition(env.DB, userId, payload);
       if (dup) {
+        const mergedEntry = await mergeDuplicatePendingPayload(env.DB, userId, dup, payload);
         logInfo("mcp_log_food_deduplicated", {
           userId,
           existingId: dup.id,
@@ -1951,7 +2003,7 @@ export async function dispatchTool(
           id: dup.id,
           meal: formatSavedMeal(saved),
           servings,
-          entry: dup.payload,
+          entry: mergedEntry,
           note: "Skipped duplicate: a matching food entry was already queued moments ago.",
           updatedDaySummary,
         };

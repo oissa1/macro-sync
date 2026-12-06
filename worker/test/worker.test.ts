@@ -3509,7 +3509,7 @@ describe("MCP delete_food & edit_food Tools + Sync Ack", () => {
       }),
     });
 
-    // Simulate Gemini calling log_food and immediately calling log_saved_meal for the same meal
+    // Simulate Gemini calling log_food (WITHOUT weightGrams) and immediately calling log_saved_meal (WITH weightGrams)
     const res1 = await invoke(env, "/mcp", {
       method: "POST",
       headers: {
@@ -3529,7 +3529,6 @@ describe("MCP delete_food & edit_food Tools + Sync Ack", () => {
             carbsGrams: 25.5,
             fatGrams: 0,
             fiberGrams: 2.6,
-            weightGrams: 34,
             date: "2026-12-06",
           },
         },
@@ -3567,7 +3566,7 @@ describe("MCP delete_food & edit_food Tools + Sync Ack", () => {
     expect(json2.result.structuredContent.deduplicated).toBe(true);
     expect(json2.result.structuredContent.id).toBe(json1.result.structuredContent.pendingWriteId);
 
-    // Only 1 entry should exist in food log for 2026-12-06
+    // Only 1 entry should exist in food log for 2026-12-06, AND weightGrams: 34 should be preserved
     const logRes = await invoke(env, "/mcp", {
       method: "POST",
       headers: {
@@ -3582,9 +3581,13 @@ describe("MCP delete_food & edit_food Tools + Sync Ack", () => {
       }),
     });
     const logJson = (await logRes.json()) as {
-      result: { structuredContent: { pendingEntries: Array<{ name: string }> } };
+      result: { structuredContent: { pendingEntries: Array<{ name: string; weightGrams?: number }> } };
     };
     expect(logJson.result.structuredContent.pendingEntries).toHaveLength(1);
+    expect(logJson.result.structuredContent.pendingEntries[0]?.weightGrams).toBe(34);
+    expect(logJson.result.structuredContent.pendingEntries[0]?.name).toBe(
+      "Natural Delights Organic Pitted Medjool Dates (34g)",
+    );
 
     // Verify GET /api/status returns targetsByDayOfWeek keyed by 0..6
     const statusRes = await invoke(env, "/api/status", {
