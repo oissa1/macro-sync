@@ -1584,6 +1584,7 @@ describe("Security & Correctness Regression Tests", () => {
       proteinGrams: 185,
       carbsGrams: 250,
       fatGrams: 70,
+      fiberGrams: 30,
     });
     expect(json.todayTargetCalories).toBe(2400);
     expect(json.todayTargetProteinGrams).toBe(185);
@@ -3307,5 +3308,149 @@ describe("MCP delete_food & edit_food Tools + Sync Ack", () => {
     };
     const synced = logJson.result.structuredContent.syncedEntries.find((e) => e.id === "hc-beef-175");
     expect(synced?.weightGrams).toBe(175);
+  });
+
+  it("syncs manual target overrides with 4-4-9 calorie auto-adjustment, custom fiber goal, and device saved meals CRUD", async () => {
+    const env = createTestEnv();
+    const { accessToken } = await performOAuthFlow(env, "macros:read macros:write");
+    const { deviceToken } = await signInMobileUser(env, DEFAULT_USER);
+
+    // 1. Set MacroFactor base targets for all days: 2400 kcal (150P / 250C / 80F)
+    await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "update_targets_and_expenditure",
+          arguments: {
+            targets: {
+              allDays: { calories: 2400, proteinGrams: 150, carbsGrams: 250, fatGrams: 80 },
+            },
+          },
+        },
+      }),
+    });
+
+    // 2. Override ONLY protein (180g) and fiber (35g) via device API -> calories auto-adjust via 4-4-9:
+    // 180*4 + 250*4 + 80*9 = 720 + 1000 + 720 = 2440 kcal
+    const putRes = await invoke(env, "/api/preferences/targets", {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        calories: null,
+        proteinGrams: 180,
+        carbsGrams: null,
+        fatGrams: null,
+        fiberGrams: 35,
+      }),
+    });
+    expect(putRes.status).toBe(200);
+
+    // Verify GET /api/status reflects 4-4-9 adjusted calories and custom fiber goal
+    const statusRes = await invoke(env, "/api/status", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${deviceToken}` },
+    });
+    const statusJson = (await statusRes.json()) as {
+      target: { calories: number; proteinGrams: number; carbsGrams: number; fatGrams: number; fiberGrams: number };
+      baseTarget: { calories: number; proteinGrams: number };
+      fiberGoalGrams: number;
+    };
+    expect(statusJson.target).toEqual({
+      calories: 2440,
+      proteinGrams: 180,
+      carbsGrams: 250,
+      fatGrams: 80,
+      fiberGrams: 35,
+    });
+    expect(statusJson.baseTarget.calories).toBe(2400);
+    expect(statusJson.baseTarget.proteinGrams).toBe(150);
+    expect(statusJson.fiberGoalGrams).toBe(35);
+
+    // Verify MCP get_today_summary sees the exact same 4-4-9 adjusted target and fiber goal
+    const mcpRes = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "get_today_summary", arguments: {} },
+      }),
+    });
+    const mcpJson = (await mcpRes.json()) as {
+      result: { structuredContent: { target: { calories: number; proteinGrams: number; fiberGrams: number } } };
+    };
+    expect(mcpJson.result.structuredContent.target.calories).toBe(2440);
+    expect(mcpJson.result.structuredContent.target.proteinGrams).toBe(180);
+    expect(mcpJson.result.structuredContent.target.fiberGrams).toBe(35);
+
+    // 3. Reset macro overrides back to Auto (keep fiber = 25g) -> returns MacroFactor's 2400 kcal
+    await invoke(env, "/api/preferences/targets", {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        calories: null,
+        proteinGrams: null,
+        carbsGrams: null,
+        fatGrams: null,
+        fiberGrams: 25,
+      }),
+    });
+    const resetStatusRes = await invoke(env, "/api/status", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${deviceToken}` },
+    });
+    const resetStatus = (await resetStatusRes.json()) as {
+      target: { calories: number; proteinGrams: number; fiberGrams: number };
+    };
+    expect(resetStatus.target.calories).toBe(2400);
+    expect(resetStatus.target.proteinGrams).toBe(150);
+    expect(resetStatus.target.fiberGrams).toBe(25);
+
+    // 4. Device Saved Meals Manager CRUD: POST upsert + DELETE
+    const createMealRes = await invoke(env, "/api/saved-meals", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "Fairlife Shake",
+        servingLabel: "1 bottle",
+        servingWeightGrams: 340,
+        calories: 150,
+        proteinGrams: 30,
+        carbsGrams: 2,
+        fatGrams: 2.5,
+        fiberGrams: 0,
+      }),
+    });
+    expect(createMealRes.status).toBe(200);
+    const createdMeal = (await createMealRes.json()) as { meal: { id: string; servingWeightGrams: number } };
+    expect(createdMeal.meal.servingWeightGrams).toBe(340);
+
+    const delMealRes = await invoke(env, `/api/saved-meals/${encodeURIComponent(createdMeal.meal.id)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${deviceToken}` },
+    });
+    expect(delMealRes.status).toBe(200);
+    const delMealJson = (await delMealRes.json()) as { deleted: boolean };
+    expect(delMealJson.deleted).toBe(true);
   });
 });

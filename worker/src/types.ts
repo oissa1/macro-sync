@@ -93,6 +93,23 @@ export interface DailyTargetRow {
   updated_at: string;
 }
 
+export interface TargetOverrides {
+  calories: number | null;
+  proteinGrams: number | null;
+  carbsGrams: number | null;
+  fatGrams: number | null;
+  fiberGrams: number | null;
+}
+
+export interface EffectiveMacroTarget {
+  calories: number;
+  proteinGrams: number;
+  carbsGrams: number;
+  fatGrams: number;
+  fiberGrams: number;
+  hasOverrides: boolean;
+}
+
 export interface ExpenditureRow {
   date: string;
   expenditure_kcal: number | null;

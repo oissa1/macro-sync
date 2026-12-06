@@ -1,4 +1,12 @@
-import { formatSavedMeal, getSyncQueueStatus } from "./db";
+import {
+  applyTargetOverrides,
+  formatSavedMeal,
+  getEffectiveFiberGoal,
+  getSyncQueueStatus,
+  getUserTargetOverrides,
+  parseTargetOverridesJson,
+  TARGET_OVERRIDES_META_KEY,
+} from "./db";
 import { logInfo } from "./log";
 import {
   addDays,
@@ -578,9 +586,9 @@ async function buildDaySummary(
         .first<WeightEntryRow>(),
       db
         .prepare(
-          "SELECT key, value FROM sync_meta WHERE user_id = ? AND key IN ('last_hc_sync_at', 'last_xlsx_import_at')",
+          "SELECT key, value FROM sync_meta WHERE user_id = ? AND key IN ('last_hc_sync_at', 'last_xlsx_import_at', ?)",
         )
-        .bind(userId)
+        .bind(userId, TARGET_OVERRIDES_META_KEY)
         .all<{ key: string; value: string }>(),
       getSyncQueueStatus(env, userId),
     ]);
@@ -663,15 +671,24 @@ async function buildDaySummary(
     fiberGrams: round1(fiberGrams),
   };
 
-  const target = targetRow
+  const metaMap = new Map<string, string>();
+  for (const r of metaRows.results ?? []) metaMap.set(r.key, r.value);
+
+  const targetOverrides = parseTargetOverridesJson(metaMap.get(TARGET_OVERRIDES_META_KEY));
+  const fiberGoalGrams = getEffectiveFiberGoal(targetOverrides);
+  const effectiveTarget = applyTargetOverrides(targetRow ?? null, targetOverrides);
+
+  const target = effectiveTarget
     ? {
         dayOfWeek: dow,
         dayName: DAY_NAMES[dow],
-        dayType: targetRow.day_type,
-        calories: round1(targetRow.calories),
-        proteinGrams: round1(targetRow.protein_g),
-        carbsGrams: round1(targetRow.carbs_g),
-        fatGrams: round1(targetRow.fat_g),
+        dayType: targetRow?.day_type ?? null,
+        calories: effectiveTarget.calories,
+        proteinGrams: effectiveTarget.proteinGrams,
+        carbsGrams: effectiveTarget.carbsGrams,
+        fatGrams: effectiveTarget.fatGrams,
+        fiberGrams: effectiveTarget.fiberGrams,
+        hasManualOverrides: effectiveTarget.hasOverrides,
       }
     : null;
 
@@ -681,11 +698,9 @@ async function buildDaySummary(
         proteinGrams: round1(target.proteinGrams - consumed.proteinGrams),
         carbsGrams: round1(target.carbsGrams - consumed.carbsGrams),
         fatGrams: round1(target.fatGrams - consumed.fatGrams),
+        fiberGrams: round1(target.fiberGrams - consumed.fiberGrams),
       }
     : null;
-
-  const metaMap = new Map<string, string>();
-  for (const r of metaRows.results ?? []) metaMap.set(r.key, r.value);
 
   return {
     date: dateStr,
@@ -694,6 +709,7 @@ async function buildDaySummary(
     timezone,
     consumed,
     target,
+    fiberGoalGrams,
     remaining,
     latestExpenditure: latestExp
       ? {
@@ -930,7 +946,7 @@ export async function dispatchTool(
       const todayDate = formatDateInTimezone(new Date(), timezone);
       const sinceDate = addDays(todayDate, -(days - 1));
 
-      const [targetsRes, expRes] = await Promise.all([
+      const [targetsRes, expRes, targetOverrides] = await Promise.all([
         env.DB.prepare("SELECT * FROM daily_targets WHERE user_id = ? ORDER BY day_of_week ASC")
           .bind(userId)
           .all<DailyTargetRow>(),
@@ -942,6 +958,7 @@ export async function dispatchTool(
         )
           .bind(userId, sinceDate, days)
           .all<ExpenditureRow>(),
+        getUserTargetOverrides(env.DB, userId),
       ]);
 
       const expRows = expRes.results ?? [];
@@ -952,18 +969,27 @@ export async function dispatchTool(
           r.target_weight_kg !== null,
       );
 
+      const fiberGoalGrams = getEffectiveFiberGoal(targetOverrides);
+
       return {
         timezone,
-        dailyTargets: (targetsRes.results ?? []).map((t) => ({
-          dayOfWeek: t.day_of_week,
-          dayName: DAY_NAMES[t.day_of_week] ?? String(t.day_of_week),
-          dayType: t.day_type,
-          calories: round1(t.calories),
-          proteinGrams: round1(t.protein_g),
-          carbsGrams: round1(t.carbs_g),
-          fatGrams: round1(t.fat_g),
-          updatedAt: t.updated_at,
-        })),
+        fiberGoalGrams,
+        targetOverrides,
+        dailyTargets: (targetsRes.results ?? []).map((t) => {
+          const eff = applyTargetOverrides(t, targetOverrides)!;
+          return {
+            dayOfWeek: t.day_of_week,
+            dayName: DAY_NAMES[t.day_of_week] ?? String(t.day_of_week),
+            dayType: t.day_type,
+            calories: eff.calories,
+            proteinGrams: eff.proteinGrams,
+            carbsGrams: eff.carbsGrams,
+            fatGrams: eff.fatGrams,
+            fiberGrams: eff.fiberGrams,
+            hasManualOverrides: eff.hasOverrides,
+            updatedAt: t.updated_at,
+          };
+        }),
         currentGoal: latestGoalRow
           ? {
               asOfDate: latestGoalRow.date,

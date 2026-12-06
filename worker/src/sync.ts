@@ -1,5 +1,13 @@
 import { sha256Hex } from "./crypto";
-import { batchInChunks, formatSavedMeal, getSyncQueueStatus } from "./db";
+import {
+  applyTargetOverrides,
+  batchInChunks,
+  formatSavedMeal,
+  getEffectiveFiberGoal,
+  getSyncQueueStatus,
+  parseTargetOverridesJson,
+  TARGET_OVERRIDES_META_KEY,
+} from "./db";
 import { isEmailAllowed } from "./google_auth";
 import { BodyTooLargeError, corsPreflight, jsonResponse, readTextWithLimit } from "./http";
 import { logInfo, logWarn } from "./log";
@@ -690,9 +698,9 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
   const [metaRows, todayAgg, pendingRows, targetRow, latestExp, latestWeight, syncQueue] =
     await Promise.all([
       env.DB.prepare(
-        "SELECT key, value FROM sync_meta WHERE user_id = ? AND key IN ('last_hc_sync_at', 'last_xlsx_import_at')",
+        "SELECT key, value FROM sync_meta WHERE user_id = ? AND key IN ('last_hc_sync_at', 'last_xlsx_import_at', ?)",
       )
-        .bind(userId)
+        .bind(userId, TARGET_OVERRIDES_META_KEY)
         .all<{
           key: string;
           value: string;
@@ -791,12 +799,24 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
   const roundedFiber = Math.round(todayFiberGrams * 10) / 10;
   const latestWeightKg = latestWeight ? Math.round(latestWeight.weight_kg * 100) / 100 : null;
   const expenditureKcal = latestExp?.expenditure_kcal ?? null;
-  const target = targetRow
+  const targetOverrides = parseTargetOverridesJson(metaMap.get(TARGET_OVERRIDES_META_KEY));
+  const fiberGoalGrams = getEffectiveFiberGoal(targetOverrides);
+  const effectiveTarget = applyTargetOverrides(targetRow ?? null, targetOverrides);
+  const baseTarget = targetRow
     ? {
         calories: Math.round(targetRow.calories * 10) / 10,
         proteinGrams: Math.round(targetRow.protein_g * 10) / 10,
         carbsGrams: Math.round(targetRow.carbs_g * 10) / 10,
         fatGrams: Math.round(targetRow.fat_g * 10) / 10,
+      }
+    : null;
+  const target = effectiveTarget
+    ? {
+        calories: effectiveTarget.calories,
+        proteinGrams: effectiveTarget.proteinGrams,
+        carbsGrams: effectiveTarget.carbsGrams,
+        fatGrams: effectiveTarget.fatGrams,
+        fiberGrams: effectiveTarget.fiberGrams,
       }
     : null;
 
@@ -818,6 +838,9 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
       fiberGrams: roundedFiber,
     },
     target,
+    baseTarget,
+    targetOverrides,
+    fiberGoalGrams,
     latestWeightKg,
     pendingWritesCount: pendingList.length,
     expenditureKcal,
@@ -831,10 +854,80 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
     todayTargetProteinGrams: target?.proteinGrams ?? null,
     todayTargetCarbsGrams: target?.carbsGrams ?? null,
     todayTargetFatGrams: target?.fatGrams ?? null,
+    todayTargetFiberGrams: fiberGoalGrams,
     pendingWriteCount: pendingList.length,
     syncQueue,
     latestExpenditureKcal: expenditureKcal,
     latestTrendWeightKg: latestExp?.trend_weight_kg ?? null,
+  });
+}
+
+export async function handleUpdateTargetOverrides(request: Request, env: Env): Promise<Response> {
+  if (request.method === "OPTIONS") return corsPreflight();
+  if (request.method !== "PUT" && request.method !== "POST") {
+    return jsonResponse({ ok: false, error: "PUT or POST required." }, 405);
+  }
+
+  const authRes = await verifyDeviceBearer(request, env);
+  if (!authRes.ok) return authRes.response;
+  const { userId } = authRes.auth;
+
+  let body: Record<string, unknown>;
+  try {
+    const raw = await readTextWithLimit(request, 64 * 1024);
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return jsonResponse({ ok: false, error: "Expected JSON object." }, 400);
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return jsonResponse({ ok: false, error: "Invalid JSON body." }, 400);
+  }
+
+  const parseField = (key: string, max: number): number | null | "invalid" => {
+    const val = body[key];
+    if (val === undefined || val === null || val === "") return null;
+    if (typeof val !== "number" || !Number.isFinite(val) || val < 0 || val > max) {
+      return "invalid";
+    }
+    return Math.round(val * 10) / 10;
+  };
+
+  const calories = parseField("calories", 20000);
+  const proteinGrams = parseField("proteinGrams", 2000);
+  const carbsGrams = parseField("carbsGrams", 5000);
+  const fatGrams = parseField("fatGrams", 2000);
+  const fiberGrams = parseField("fiberGrams", 500);
+
+  if (
+    calories === "invalid" ||
+    proteinGrams === "invalid" ||
+    carbsGrams === "invalid" ||
+    fatGrams === "invalid" ||
+    fiberGrams === "invalid"
+  ) {
+    return jsonResponse(
+      { ok: false, error: "Override values must be non-negative finite numbers or null." },
+      400,
+    );
+  }
+
+  const overrides = { calories, proteinGrams, carbsGrams, fatGrams, fiberGrams };
+  const nowIso = new Date().toISOString();
+
+  await env.DB.prepare(
+    `INSERT INTO sync_meta (user_id, key, value, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  )
+    .bind(userId, TARGET_OVERRIDES_META_KEY, JSON.stringify(overrides), nowIso)
+    .run();
+
+  logInfo("target_overrides_updated", { userId, ...overrides });
+  return jsonResponse({
+    ok: true,
+    targetOverrides: overrides,
+    fiberGoalGrams: getEffectiveFiberGoal(overrides),
   });
 }
 
@@ -892,4 +985,144 @@ export async function handleGetSavedMeals(request: Request, env: Env): Promise<R
     ok: true,
     meals: rows.map(formatSavedMeal),
   });
+}
+
+export async function handleUpsertSavedMeal(request: Request, env: Env): Promise<Response> {
+  if (request.method === "OPTIONS") return corsPreflight();
+  if (request.method !== "POST" && request.method !== "PUT") {
+    return jsonResponse({ ok: false, error: "POST or PUT required." }, 405);
+  }
+
+  const authRes = await verifyDeviceBearer(request, env);
+  if (!authRes.ok) return authRes.response;
+  const { userId } = authRes.auth;
+
+  let body: Record<string, unknown>;
+  try {
+    const raw = await readTextWithLimit(request, 64 * 1024);
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return jsonResponse({ ok: false, error: "Expected JSON object." }, 400);
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return jsonResponse({ ok: false, error: "Invalid JSON body." }, 400);
+  }
+
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (!name || name.length > 200) {
+    return jsonResponse({ ok: false, error: "name is required (1–200 chars)." }, 400);
+  }
+  const calories = Number(body.calories);
+  const proteinGrams = Number(body.proteinGrams);
+  const carbsGrams = Number(body.carbsGrams);
+  const fatGrams = Number(body.fatGrams);
+  const fiberGrams = body.fiberGrams === undefined || body.fiberGrams === null ? 0 : Number(body.fiberGrams);
+  if (
+    !isFiniteNumber(calories) || calories < 0 ||
+    !isFiniteNumber(proteinGrams) || proteinGrams < 0 ||
+    !isFiniteNumber(carbsGrams) || carbsGrams < 0 ||
+    !isFiniteNumber(fatGrams) || fatGrams < 0 ||
+    !isFiniteNumber(fiberGrams) || fiberGrams < 0
+  ) {
+    return jsonResponse({ ok: false, error: "Macros must be non-negative finite numbers." }, 400);
+  }
+
+  const servingLabel =
+    typeof body.servingLabel === "string" && body.servingLabel.trim()
+      ? body.servingLabel.trim().slice(0, 120)
+      : null;
+  const servingWeightGrams =
+    typeof body.servingWeightGrams === "number" &&
+    Number.isFinite(body.servingWeightGrams) &&
+    body.servingWeightGrams > 0
+      ? Math.round(body.servingWeightGrams * 10) / 10
+      : null;
+  const notes =
+    typeof body.notes === "string" && body.notes.trim() ? body.notes.trim().slice(0, 1000) : null;
+
+  const explicitId = typeof body.id === "string" && body.id.trim() ? body.id.trim() : null;
+  let mealId = explicitId;
+  if (!mealId) {
+    const existingByName = await env.DB.prepare(
+      "SELECT id FROM saved_meals WHERE user_id = ? AND LOWER(name) = LOWER(?) LIMIT 1",
+    )
+      .bind(userId, name)
+      .first<{ id: string }>();
+    mealId = existingByName?.id ?? crypto.randomUUID();
+  }
+
+  const nowIso = new Date().toISOString();
+  await env.DB.prepare(
+    `INSERT INTO saved_meals
+      (user_id, id, name, serving_label, serving_weight_g, calories, protein_g, carbs_g, fat_g, fiber_g, sodium_mg, saturated_fat_g, sugar_g, source, notes, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 'manual', ?, ?, ?)
+     ON CONFLICT(user_id, id) DO UPDATE SET
+      name = excluded.name,
+      serving_label = excluded.serving_label,
+      serving_weight_g = excluded.serving_weight_g,
+      calories = excluded.calories,
+      protein_g = excluded.protein_g,
+      carbs_g = excluded.carbs_g,
+      fat_g = excluded.fat_g,
+      fiber_g = excluded.fiber_g,
+      notes = excluded.notes,
+      updated_at = excluded.updated_at`,
+  )
+    .bind(
+      userId,
+      mealId,
+      name,
+      servingLabel,
+      servingWeightGrams,
+      Math.round(calories * 10) / 10,
+      Math.round(proteinGrams * 10) / 10,
+      Math.round(carbsGrams * 10) / 10,
+      Math.round(fatGrams * 10) / 10,
+      Math.round(fiberGrams * 10) / 10,
+      notes,
+      nowIso,
+      nowIso,
+    )
+    .run();
+
+  const savedRow = await env.DB.prepare(
+    "SELECT * FROM saved_meals WHERE user_id = ? AND id = ?",
+  )
+    .bind(userId, mealId)
+    .first<SavedMealRow>();
+
+  logInfo("device_saved_meal_upserted", { userId, id: mealId });
+  return jsonResponse({
+    ok: true,
+    meal: savedRow ? formatSavedMeal(savedRow) : { id: mealId, name },
+  });
+}
+
+export async function handleDeleteSavedMeal(
+  request: Request,
+  env: Env,
+  mealId: string,
+): Promise<Response> {
+  if (request.method === "OPTIONS") return corsPreflight();
+  if (request.method !== "DELETE") {
+    return jsonResponse({ ok: false, error: "DELETE required." }, 405);
+  }
+
+  const authRes = await verifyDeviceBearer(request, env);
+  if (!authRes.ok) return authRes.response;
+  const { userId } = authRes.auth;
+
+  const trimmedId = decodeURIComponent(mealId).trim();
+  if (!trimmedId) {
+    return jsonResponse({ ok: false, error: "Saved meal id is required." }, 400);
+  }
+
+  const res = await env.DB.prepare("DELETE FROM saved_meals WHERE user_id = ? AND id = ?")
+    .bind(userId, trimmedId)
+    .run();
+
+  const deleted = Number(res.meta?.changes ?? 0) > 0;
+  logInfo("device_saved_meal_deleted", { userId, id: trimmedId, deleted });
+  return jsonResponse({ ok: true, deleted, id: trimmedId });
 }

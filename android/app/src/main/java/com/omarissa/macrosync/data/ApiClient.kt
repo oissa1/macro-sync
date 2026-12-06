@@ -213,6 +213,57 @@ class ApiClient(
         }
     }
 
+    suspend fun updateTargetOverrides(
+        serverUrl: String,
+        token: String,
+        overrides: TargetOverridesDto
+    ): Unit = withContext(Dispatchers.IO) {
+        val endpoint = "${SettingsStore.normalizeServerUrl(serverUrl)}/api/preferences/targets"
+        val bodyJson = AppJson.encodeToString(TargetOverridesDto.serializer(), overrides)
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .put(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        executeAndReadBody(request) { Unit }
+    }
+
+    suspend fun upsertSavedMeal(
+        serverUrl: String,
+        token: String,
+        mealRequest: UpsertSavedMealRequest
+    ): Unit = withContext(Dispatchers.IO) {
+        val endpoint = "${SettingsStore.normalizeServerUrl(serverUrl)}/api/saved-meals"
+        val bodyJson = AppJson.encodeToString(UpsertSavedMealRequest.serializer(), mealRequest)
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        executeAndReadBody(request) { Unit }
+    }
+
+    suspend fun deleteSavedMeal(
+        serverUrl: String,
+        token: String,
+        mealId: String
+    ): Unit = withContext(Dispatchers.IO) {
+        val encodedId = java.net.URLEncoder.encode(mealId, "UTF-8").replace("+", "%20")
+        val endpoint = "${SettingsStore.normalizeServerUrl(serverUrl)}/api/saved-meals/$encodedId"
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .delete()
+            .build()
+
+        executeAndReadBody(request) { Unit }
+    }
+
     private fun <T> executeAndReadBody(request: Request, parse: (String) -> T): T {
         httpClient.newCall(request).execute().use { response ->
             val responseBody = response.body?.string().orEmpty()

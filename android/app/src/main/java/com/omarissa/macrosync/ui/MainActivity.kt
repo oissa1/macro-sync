@@ -37,11 +37,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Login
-import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -95,7 +92,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -106,6 +102,7 @@ import com.omarissa.macrosync.data.MacroFactorImportResult
 import com.omarissa.macrosync.data.MacroTotals
 import com.omarissa.macrosync.data.SavedMealDto
 import com.omarissa.macrosync.data.SettingsStore
+import com.omarissa.macrosync.data.TargetOverridesDto
 import com.omarissa.macrosync.data.TodayFoodEntry
 import com.omarissa.macrosync.health.HealthConnectAvailability
 import com.omarissa.macrosync.health.HealthConnectHelper
@@ -208,6 +205,8 @@ private fun MacroSyncScreen(
     val context = LocalContext.current
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showQuickAddSheet by rememberSaveable { mutableStateOf(false) }
+    var showTargetsSheet by rememberSaveable { mutableStateOf(false) }
+    var showSavedMealsManagerSheet by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(enabled = showSettings) {
         showSettings = false
@@ -311,6 +310,11 @@ private fun MacroSyncScreen(
                     coroutineScope.launch {
                         snackbarHostState.showSnackbar("Copied MCP URL to clipboard")
                     }
+                },
+                onOpenTargets = { showTargetsSheet = true },
+                onOpenSavedMealsManager = {
+                    showSavedMealsManagerSheet = true
+                    viewModel.loadSavedMeals()
                 }
             )
         } else {
@@ -373,6 +377,46 @@ private fun MacroSyncScreen(
                     showQuickAddSheet = false
                 }
             }
+        )
+    }
+
+    if (showTargetsSheet && state.isSignedIn) {
+        DailyTargetsBottomSheet(
+            baseTarget = state.status?.baseTarget,
+            currentOverrides = state.status?.targetOverrides ?: TargetOverridesDto(),
+            isSaving = state.isSavingTargets,
+            onDismiss = { showTargetsSheet = false },
+            onSave = { overrides ->
+                viewModel.saveTargetOverrides(overrides) {
+                    showTargetsSheet = false
+                }
+            }
+        )
+    }
+
+    if (showSavedMealsManagerSheet && state.isSignedIn) {
+        SavedMealsManagerBottomSheet(
+            savedMeals = state.savedMeals,
+            isLoading = state.isLoadingSavedMeals,
+            error = state.savedMealsError,
+            isBusy = state.isManagingSavedMeal,
+            onDismiss = { showSavedMealsManagerSheet = false },
+            onRetry = viewModel::loadSavedMeals,
+            onUpsertMeal = { id, name, servingLabel, servingWeightGrams, cal, pro, carb, fat, fiber, onDone ->
+                viewModel.upsertSavedMeal(
+                    id = id,
+                    name = name,
+                    servingLabel = servingLabel,
+                    servingWeightGrams = servingWeightGrams,
+                    calories = cal,
+                    proteinGrams = pro,
+                    carbsGrams = carb,
+                    fatGrams = fat,
+                    fiberGrams = fiber,
+                    onSaved = onDone
+                )
+            },
+            onDeleteMeal = viewModel::deleteSavedMeal
         )
     }
 }
@@ -533,6 +577,7 @@ private fun SyncQueueStatusBanner(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsContent(
     modifier: Modifier,
@@ -544,135 +589,372 @@ private fun SettingsContent(
     onGrantPermissions: () -> Unit,
     onToggleBackgroundSync: (Boolean) -> Unit,
     onPickExport: () -> Unit,
-    onCopyMcpUrl: (String) -> Unit
+    onCopyMcpUrl: (String) -> Unit,
+    onOpenTargets: () -> Unit,
+    onOpenSavedMealsManager: () -> Unit
 ) {
+    val fiberGoal = (state.status?.fiberGoalGrams ?: DEFAULT_DAILY_FIBER_GOAL_GRAMS).roundToInt()
+    val hasOverrides = state.status?.targetOverrides?.hasMacroOverrides == true
+    val targetsSubtitle = when {
+        !state.isSignedIn -> "Sign in to customize daily targets & fiber"
+        hasOverrides -> "Overrides active • Fiber ${fiberGoal} g"
+        else -> "Auto (MacroFactor) • Fiber ${fiberGoal} g"
+    }
+
+    val importSubtitle = when {
+        !state.isSignedIn -> "Sign in to import .xlsx exports"
+        state.isImporting -> "Uploading…"
+        !state.status?.lastImportAt.isNullOrBlank() ->
+            "Last imported ${formatLastSyncTimestamp(state.status?.lastImportAt.orEmpty())}"
+        else -> "Tap to import .xlsx"
+    }
+
+    val savedMealsSubtitle = when {
+        !state.isSignedIn -> "Sign in to manage saved meals"
+        state.savedMeals.isNotEmpty() -> "${state.savedMeals.size} saved meals"
+        else -> "Add, edit, or delete saved meals"
+    }
+
+    val baseUrl = SettingsStore.normalizeServerUrl(state.serverUrl).ifBlank { SettingsStore.DEFAULT_SERVER_URL }
+    val mcpUrl = "$baseUrl/mcp"
+    var mcpExpanded by rememberSaveable { mutableStateOf(false) }
+    var serverUrlExpanded by rememberSaveable { mutableStateOf(false) }
+    val showServerUrl = serverUrlExpanded || state.serverUrlError != null
+    var permissionsExpanded by rememberSaveable { mutableStateOf(!state.permissions.allCoreGranted) }
+
+    val grantedCount = state.permissions.granted.size
+    val totalCount = HealthConnectHelper.ALL_PERMISSIONS.size
+
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        AccountCard(
-            state = state,
-            onSignInClick = onSignInClick,
-            onSignOutClick = onSignOutClick,
-            onUrlChange = onUrlChange,
-            onSaveUrl = onSaveUrl
+        Text(
+            text = "Goals & Data",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 4.dp)
         )
 
-        McpConnectionCard(
-            serverUrl = state.serverUrl,
-            onCopyMcpUrl = onCopyMcpUrl
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsRow(
+                    title = "Macro Targets & Fiber",
+                    subtitle = targetsSubtitle,
+                    enabled = state.isSignedIn,
+                    onClick = onOpenTargets,
+                    trailing = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                SettingsRow(
+                    title = "Import MacroFactor Export (.xlsx)",
+                    subtitle = importSubtitle,
+                    enabled = state.isSignedIn && !state.isImporting,
+                    onClick = onPickExport,
+                    trailing = {
+                        if (state.isImporting) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                )
+                state.lastImportResult?.let { result ->
+                    Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+                        ImportSummaryBanner(result)
+                    }
+                }
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                SettingsRow(
+                    title = "Saved Meals Manager",
+                    subtitle = savedMealsSubtitle,
+                    enabled = state.isSignedIn,
+                    onClick = onOpenSavedMealsManager,
+                    trailing = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                SettingsRow(
+                    title = "Background Sync",
+                    subtitle = if (state.backgroundSyncEnabled) {
+                        "Auto-sync every 15 min"
+                    } else {
+                        "Manual or on app open only"
+                    },
+                    onClick = { onToggleBackgroundSync(!state.backgroundSyncEnabled) },
+                    trailing = {
+                        Switch(
+                            checked = state.backgroundSyncEnabled,
+                            onCheckedChange = onToggleBackgroundSync
+                        )
+                    }
+                )
+            }
+        }
+
+        Text(
+            text = "Account & Integrations",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 4.dp)
         )
 
-        PermissionsCard(
-            state = state,
-            onGrantPermissions = onGrantPermissions
-        )
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsRow(
+                    title = "Connect AI Assistant (MCP)",
+                    subtitle = mcpUrl,
+                    onClick = { mcpExpanded = !mcpExpanded },
+                    trailing = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { onCopyMcpUrl(mcpUrl) }) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = "Copy MCP URL"
+                                )
+                            }
+                            Icon(
+                                imageVector = if (mcpExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (mcpExpanded) "Hide instructions" else "Show instructions",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                )
+                AnimatedVisibility(visible = mcpExpanded) {
+                    Column(
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "• Gemini (gemini.google.com): More → Customize → Connectors (or Settings → Personal Intelligence → Connected Apps) → + Custom → paste URL → Next.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "• Claude (claude.ai): Customize → Connectors (or Settings → Connectors) → Add custom connector → paste URL → Continue.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "• ChatGPT (chatgpt.com): Enable Developer Mode in Settings → Advanced, then Apps / Connectors → Create → paste URL → OAuth.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
 
-        BackgroundSyncCard(
-            enabled = state.backgroundSyncEnabled,
-            onToggle = onToggleBackgroundSync
-        )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-        MacroFactorExportCard(
-            isSignedIn = state.isSignedIn,
-            isImporting = state.isImporting,
-            lastImportResult = state.lastImportResult,
-            onPickExport = onPickExport
-        )
+                SettingsRow(
+                    title = if (state.isSignedIn) {
+                        state.userName?.takeIf { it.isNotBlank() } ?: "Google Account"
+                    } else {
+                        "Sign in with Google"
+                    },
+                    subtitle = if (state.isSignedIn) {
+                        state.userEmail ?: "Signed in"
+                    } else {
+                        "Sync Health Connect & MacroFactor exports"
+                    },
+                    onClick = { serverUrlExpanded = !showServerUrl },
+                    trailing = {
+                        if (state.isSignedIn) {
+                            TextButton(onClick = onSignOutClick) {
+                                Text("Sign out")
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = onSignInClick,
+                                enabled = !state.isSigningIn
+                            ) {
+                                if (state.isSigningIn) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Text("Sign in")
+                                }
+                            }
+                        }
+                    }
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { serverUrlExpanded = !showServerUrl }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Advanced: Server URL",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Icon(
+                        imageVector = if (showServerUrl) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (showServerUrl) "Collapse server URL" else "Expand server URL",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                AnimatedVisibility(visible = showServerUrl) {
+                    Column(
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = state.serverUrl,
+                            onValueChange = onUrlChange,
+                            label = { Text("Server URL") },
+                            placeholder = { Text(SettingsStore.DEFAULT_SERVER_URL) },
+                            isError = state.serverUrlError != null,
+                            supportingText = state.serverUrlError?.let { err -> { Text(err) } },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedButton(
+                            onClick = onSaveUrl,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Save Server URL")
+                        }
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                val permsOk = state.permissions.allCoreGranted && state.permissions.missing.isEmpty()
+                val permSubtitle = when (state.availability) {
+                    HealthConnectAvailability.AVAILABLE ->
+                        if (permsOk) "$grantedCount/$totalCount granted" else "Action needed ($grantedCount/$totalCount granted)"
+                    HealthConnectAvailability.UPDATE_REQUIRED -> "Health Connect update required"
+                    HealthConnectAvailability.UNAVAILABLE -> "Health Connect unavailable"
+                }
+                SettingsRow(
+                    title = "Health Connect Permissions",
+                    subtitle = permSubtitle,
+                    subtitleColor = if (permsOk && state.availability == HealthConnectAvailability.AVAILABLE) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                    onClick = { permissionsExpanded = !permissionsExpanded },
+                    trailing = {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (permsOk) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = if (permsOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            )
+                            Icon(
+                                imageVector = if (permissionsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                )
+                AnimatedVisibility(visible = permissionsExpanded) {
+                    Column(
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            HealthConnectHelper.ALL_PERMISSIONS.forEach { perm ->
+                                val granted = perm in state.permissions.granted
+                                AssistChip(
+                                    onClick = { if (!granted) onGrantPermissions() },
+                                    label = { Text(HealthConnectHelper.humanLabel(perm)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (granted) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = if (granted) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.error
+                                            }
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                        if (state.permissions.missing.isNotEmpty() &&
+                            state.availability == HealthConnectAvailability.AVAILABLE
+                        ) {
+                            Button(
+                                onClick = onGrantPermissions,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Grant Permissions")
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun McpConnectionCard(
-    serverUrl: String,
-    onCopyMcpUrl: (String) -> Unit
+private fun SettingsRow(
+    title: String,
+    subtitle: String,
+    enabled: Boolean = true,
+    subtitleColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    onClick: () -> Unit,
+    trailing: @Composable () -> Unit
 ) {
-    val baseUrl = SettingsStore.normalizeServerUrl(serverUrl).ifBlank { SettingsStore.DEFAULT_SERVER_URL }
-    val mcpUrl = "$baseUrl/mcp"
-    var showInstructions by rememberSaveable { mutableStateOf(false) }
-
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = "Connect AI Assistant (MCP)",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
             )
             Text(
-                text = "Add this MCP server URL to Gemini, Claude, or ChatGPT, then sign in with the same Google account.",
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (enabled) subtitleColor else subtitleColor.copy(alpha = 0.45f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = mcpUrl,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            FilledTonalButton(
-                onClick = { onCopyMcpUrl(mcpUrl) },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    imageVector = Icons.Default.ContentCopy,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.size(8.dp))
-                Text("Copy MCP URL")
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showInstructions = !showInstructions }
-                    .padding(vertical = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "How to connect",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Icon(
-                    imageVector = if (showInstructions) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (showInstructions) "Hide instructions" else "Show instructions",
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            AnimatedVisibility(visible = showInstructions) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "• Gemini (gemini.google.com): More → Customize → Connectors (or Settings → Personal Intelligence → Connected Apps) → + Custom → paste URL → Next.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "• Claude (claude.ai): Customize → Connectors (or Settings → Connectors) → Add custom connector → paste URL → Continue.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "• ChatGPT (chatgpt.com): Enable Developer Mode in Settings → Advanced, then Apps / Connectors → Create → paste URL → OAuth.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
         }
+        trailing()
     }
 }
 
@@ -800,8 +1082,13 @@ private fun LiveStatusCard(state: MainUiState) {
 
                 val consumed = state.status?.consumed
                 val target = state.status?.target
+                val fiberGoalGrams = state.status?.fiberGoalGrams ?: DEFAULT_DAILY_FIBER_GOAL_GRAMS
                 if (consumed != null || target != null) {
-                    MacroProgressSection(consumed = consumed, target = target)
+                    MacroProgressSection(
+                        consumed = consumed,
+                        target = target,
+                        fiberGoalGrams = fiberGoalGrams
+                    )
                 } else {
                     Text(
                         text = "No nutrition summary yet. Pull down to sync or import an export in Settings.",
@@ -1642,7 +1929,11 @@ private fun formatEditableNumber(value: Double): String {
 }
 
 @Composable
-private fun MacroProgressSection(consumed: MacroTotals?, target: MacroTotals?) {
+private fun MacroProgressSection(
+    consumed: MacroTotals?,
+    target: MacroTotals?,
+    fiberGoalGrams: Double = DEFAULT_DAILY_FIBER_GOAL_GRAMS
+) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         MacroBarRow(
             label = "Calories",
@@ -1671,7 +1962,7 @@ private fun MacroProgressSection(consumed: MacroTotals?, target: MacroTotals?) {
         MacroBarRow(
             label = "Fiber",
             consumed = consumed?.fiberGrams ?: 0.0,
-            target = target?.fiberGrams ?: DEFAULT_DAILY_FIBER_GOAL_GRAMS,
+            target = target?.fiberGrams ?: fiberGoalGrams,
             unit = "g",
             isMinimumGoal = true
         )
@@ -1762,137 +2053,476 @@ private fun MetricBadge(label: String, value: String) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AccountCard(
-    state: MainUiState,
-    onSignInClick: () -> Unit,
-    onSignOutClick: () -> Unit,
-    onUrlChange: (String) -> Unit,
-    onSaveUrl: () -> Unit
+private fun DailyTargetsBottomSheet(
+    baseTarget: MacroTotals?,
+    currentOverrides: TargetOverridesDto,
+    isSaving: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (TargetOverridesDto) -> Unit
 ) {
-    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
-    val showAdvanced = advancedExpanded || state.serverUrlError != null
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var fiberText by rememberSaveable {
+        mutableStateOf(formatEditableNumber(currentOverrides.fiberGrams ?: DEFAULT_DAILY_FIBER_GOAL_GRAMS))
+    }
+    var proteinText by rememberSaveable {
+        mutableStateOf(currentOverrides.proteinGrams?.let { formatEditableNumber(it) } ?: "")
+    }
+    var carbsText by rememberSaveable {
+        mutableStateOf(currentOverrides.carbsGrams?.let { formatEditableNumber(it) } ?: "")
+    }
+    var fatText by rememberSaveable {
+        mutableStateOf(currentOverrides.fatGrams?.let { formatEditableNumber(it) } ?: "")
+    }
+    var caloriesText by rememberSaveable {
+        mutableStateOf(currentOverrides.calories?.let { formatEditableNumber(it) } ?: "")
+    }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    fun parseOptionalNonNeg(raw: String): Pair<Boolean, Double?> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return true to null
+        val parsed = trimmed.toDoubleOrNull()
+        return if (parsed != null && parsed.isFinite() && parsed >= 0.0) {
+            true to parsed
+        } else {
+            false to null
+        }
+    }
+
+    val (fiberOk, parsedFiber) = parseOptionalNonNeg(fiberText)
+    val (proOk, parsedPro) = parseOptionalNonNeg(proteinText)
+    val (carbOk, parsedCarb) = parseOptionalNonNeg(carbsText)
+    val (fatOk, parsedFat) = parseOptionalNonNeg(fatText)
+    val (calOk, parsedCal) = parseOptionalNonNeg(caloriesText)
+
+    val hasMacroOverride = parsedPro != null || parsedCarb != null || parsedFat != null
+    val effPro = parsedPro ?: baseTarget?.proteinGrams ?: 0.0
+    val effCarb = parsedCarb ?: baseTarget?.carbsGrams ?: 0.0
+    val effFat = parsedFat ?: baseTarget?.fatGrams ?: 0.0
+    val autoCalories = if (hasMacroOverride) {
+        (effPro * 4.0 + effCarb * 4.0 + effFat * 9.0)
+    } else {
+        baseTarget?.calories
+    }
+
+    val caloriesPlaceholder = when {
+        hasMacroOverride && autoCalories != null -> "Auto (${autoCalories.roundToInt()} kcal via 4-4-9)"
+        baseTarget != null -> "Auto (${baseTarget.calories.roundToInt()} kcal)"
+        else -> "Auto (from MacroFactor)"
+    }
+    val proteinPlaceholder = baseTarget?.let { "Auto (${formatEditableNumber(it.proteinGrams)} g)" } ?: "Auto"
+    val carbsPlaceholder = baseTarget?.let { "Auto (${formatEditableNumber(it.carbsGrams)} g)" } ?: "Auto"
+    val fatPlaceholder = baseTarget?.let { "Auto (${formatEditableNumber(it.fatGrams)} g)" } ?: "Auto"
+
+    val canSave = !isSaving && fiberOk && parsedFiber != null && parsedFiber > 0.0 && proOk && carbOk && fatOk && calOk
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        sheetState = sheetState
+    ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Account",
-                style = MaterialTheme.typography.titleMedium,
+                text = "Macro Targets & Fiber",
+                style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold
             )
+            Text(
+                text = "Leave macros blank to pull from MacroFactor. Overriding P/C/F automatically recalculates Calories using 4-4-9 unless Calories is also set.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
-            if (state.isSignedIn) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            OutlinedTextField(
+                value = fiberText,
+                onValueChange = { fiberText = it },
+                label = { Text("Daily Fiber Goal (g)") },
+                isError = !fiberOk || parsedFiber == null || parsedFiber <= 0.0,
+                supportingText = { Text("Default: 30 g (synced with Gemini/Claude/ChatGPT)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = proteinText,
+                    onValueChange = { proteinText = it },
+                    label = { Text("Protein (g)") },
+                    placeholder = { Text(proteinPlaceholder) },
+                    isError = !proOk,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = carbsText,
+                    onValueChange = { carbsText = it },
+                    label = { Text("Carbs (g)") },
+                    placeholder = { Text(carbsPlaceholder) },
+                    isError = !carbOk,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = fatText,
+                    onValueChange = { fatText = it },
+                    label = { Text("Fat (g)") },
+                    placeholder = { Text(fatPlaceholder) },
+                    isError = !fatOk,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = caloriesText,
+                    onValueChange = { caloriesText = it },
+                    label = { Text("Calories (kcal)") },
+                    placeholder = { Text(caloriesPlaceholder) },
+                    isError = !calOk,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (hasMacroOverride && parsedCal == null && autoCalories != null) {
+                Text(
+                    text = "Effective calories: ${autoCalories.roundToInt()} kcal (4-4-9)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        proteinText = ""
+                        carbsText = ""
+                        fatText = ""
+                        caloriesText = ""
+                    },
+                    enabled = !isSaving,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.AccountCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(36.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        if (!state.userName.isNullOrBlank()) {
-                            Text(
-                                text = state.userName,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
+                    Text("Reset to Auto")
+                }
+                Button(
+                    onClick = {
+                        if (canSave) {
+                            onSave(
+                                TargetOverridesDto(
+                                    calories = parsedCal,
+                                    proteinGrams = parsedPro,
+                                    carbsGrams = parsedCarb,
+                                    fatGrams = parsedFat,
+                                    fiberGrams = parsedFiber
+                                )
                             )
                         }
-                        Text(
-                            text = state.userEmail ?: "Signed in",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = onSignOutClick,
-                    modifier = Modifier.fillMaxWidth()
+                    },
+                    enabled = canSave,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Logout,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.size(8.dp))
-                    Text("Sign out")
-                }
-            } else {
-                Text(
-                    text = "Sign in with Google to sync Health Connect data and MacroFactor exports.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Button(
-                    onClick = onSignInClick,
-                    enabled = !state.isSigningIn,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (state.isSigningIn) {
+                    if (isSaving) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                     } else {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Login,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Text("Save")
                     }
-                    Spacer(modifier = Modifier.size(8.dp))
-                    Text(if (state.isSigningIn) "Signing in…" else "Sign in with Google")
                 }
             }
+        }
+    }
+}
 
-            HorizontalDivider()
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SavedMealsManagerBottomSheet(
+    savedMeals: List<SavedMealDto>,
+    isLoading: Boolean,
+    error: String?,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onRetry: () -> Unit,
+    onUpsertMeal: (
+        id: String?,
+        name: String,
+        servingLabel: String?,
+        servingWeightGrams: Double?,
+        calories: Double,
+        protein: Double,
+        carbs: Double,
+        fat: Double,
+        fiber: Double,
+        onDone: () -> Unit
+    ) -> Unit,
+    onDeleteMeal: (SavedMealDto) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var editingMeal by remember { mutableStateOf<SavedMealDto?>(null) }
+    var deletingMeal by remember { mutableStateOf<SavedMealDto?>(null) }
 
+    if (showCreateDialog || editingMeal != null) {
+        EditSavedMealDialog(
+            initialMeal = editingMeal,
+            isSaving = isBusy,
+            onDismiss = {
+                if (!isBusy) {
+                    showCreateDialog = false
+                    editingMeal = null
+                }
+            },
+            onSave = { name, servingLabel, servingWeightGrams, cal, pro, carb, fat, fiber ->
+                val targetId = editingMeal?.id
+                onUpsertMeal(
+                    targetId,
+                    name,
+                    servingLabel,
+                    servingWeightGrams,
+                    cal,
+                    pro,
+                    carb,
+                    fat,
+                    fiber
+                ) {
+                    showCreateDialog = false
+                    editingMeal = null
+                }
+            }
+        )
+    }
+
+    deletingMeal?.let { meal ->
+        AlertDialog(
+            onDismissRequest = { if (!isBusy) deletingMeal = null },
+            title = { Text("Delete saved meal?") },
+            text = { Text("Remove \"${meal.name}\" from your Saved Meals library?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deletingMeal = null
+                        onDeleteMeal(meal)
+                    },
+                    enabled = !isBusy
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingMeal = null }, enabled = !isBusy) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!isBusy) onDismiss() },
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { advancedExpanded = !showAdvanced }
-                    .padding(vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Advanced: Server URL",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "Saved Meals",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold
                 )
-                Icon(
-                    imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (showAdvanced) "Collapse server URL" else "Expand server URL",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                FilledTonalButton(
+                    onClick = { showCreateDialog = true },
+                    enabled = !isBusy
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text("Add")
+                }
             }
 
-            AnimatedVisibility(visible = showAdvanced) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = state.serverUrl,
-                        onValueChange = onUrlChange,
-                        label = { Text("Server URL") },
-                        placeholder = { Text(SettingsStore.DEFAULT_SERVER_URL) },
-                        isError = state.serverUrlError != null,
-                        supportingText = state.serverUrlError?.let { err -> { Text(err) } },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedButton(
-                        onClick = onSaveUrl,
-                        modifier = Modifier.fillMaxWidth()
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search saved meals…") },
+                leadingIcon = {
+                    Icon(imageVector = Icons.Default.Search, contentDescription = null)
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            val filteredMeals = remember(savedMeals, searchQuery) {
+                val q = searchQuery.trim().lowercase(Locale.US)
+                if (q.isEmpty()) {
+                    savedMeals
+                } else {
+                    savedMeals.filter { meal ->
+                        meal.name.lowercase(Locale.US).contains(q) ||
+                            (meal.servingLabel?.lowercase(Locale.US)?.contains(q) == true) ||
+                            (meal.notes?.lowercase(Locale.US)?.contains(q) == true)
+                    }
+                }
+            }
+
+            when {
+                isLoading && savedMeals.isEmpty() -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Save Server URL")
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.size(12.dp))
+                        Text("Loading saved meals…", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                !error.isNullOrBlank() && savedMeals.isEmpty() -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        OutlinedButton(onClick = onRetry) {
+                            Text("Retry")
+                        }
+                    }
+                }
+                filteredMeals.isEmpty() -> {
+                    Text(
+                        text = if (savedMeals.isEmpty()) {
+                            "No saved meals yet. Tap Add above, import a MacroFactor export, or ask Gemini to save a meal."
+                        } else {
+                            "No saved meals match \"$searchQuery\"."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp)
+                    )
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(filteredMeals, key = { it.id }) { meal ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = meal.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val metaParts = buildList {
+                                            meal.servingLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                            meal.servingWeightGrams?.takeIf { it > 0.0 }?.let { w ->
+                                                val wStr = "${formatEditableNumber(w)}g"
+                                                if (meal.servingLabel?.contains(wStr, ignoreCase = true) != true) {
+                                                    add(wStr)
+                                                }
+                                            }
+                                        }
+                                        if (metaParts.isNotEmpty()) {
+                                            Text(
+                                                text = metaParts.joinToString(" • "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = "${meal.calories.roundToInt()} kcal • ${meal.proteinGrams.roundToInt()}P • ${meal.carbsGrams.roundToInt()}C • ${meal.fatGrams.roundToInt()}F • ${meal.fiberGrams.roundToInt()}f",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { editingMeal = meal },
+                                        enabled = !isBusy
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = "Edit ${meal.name}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { deletingMeal = meal },
+                                        enabled = !isBusy
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Delete ${meal.name}",
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1900,151 +2530,176 @@ private fun AccountCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PermissionsCard(
-    state: MainUiState,
-    onGrantPermissions: () -> Unit
+private fun EditSavedMealDialog(
+    initialMeal: SavedMealDto?,
+    isSaving: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (
+        name: String,
+        servingLabel: String?,
+        servingWeightGrams: Double?,
+        calories: Double,
+        protein: Double,
+        carbs: Double,
+        fat: Double,
+        fiber: Double
+    ) -> Unit
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = "Health Connect Permissions",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
+    var name by remember(initialMeal?.id) { mutableStateOf(initialMeal?.name ?: "") }
+    var servingLabel by remember(initialMeal?.id) { mutableStateOf(initialMeal?.servingLabel ?: "") }
+    var servingWeight by remember(initialMeal?.id) {
+        mutableStateOf(initialMeal?.servingWeightGrams?.let { formatEditableNumber(it) } ?: "")
+    }
+    var calories by remember(initialMeal?.id) {
+        mutableStateOf(initialMeal?.let { formatEditableNumber(it.calories) } ?: "")
+    }
+    var protein by remember(initialMeal?.id) {
+        mutableStateOf(initialMeal?.let { formatEditableNumber(it.proteinGrams) } ?: "")
+    }
+    var carbs by remember(initialMeal?.id) {
+        mutableStateOf(initialMeal?.let { formatEditableNumber(it.carbsGrams) } ?: "")
+    }
+    var fat by remember(initialMeal?.id) {
+        mutableStateOf(initialMeal?.let { formatEditableNumber(it.fatGrams) } ?: "")
+    }
+    var fiber by remember(initialMeal?.id) {
+        mutableStateOf(initialMeal?.let { formatEditableNumber(it.fiberGrams) } ?: "0")
+    }
 
-            val availabilityText = when (state.availability) {
-                HealthConnectAvailability.AVAILABLE -> "Health Connect available"
-                HealthConnectAvailability.UPDATE_REQUIRED -> "Health Connect update required"
-                HealthConnectAvailability.UNAVAILABLE -> "Health Connect unavailable on this device"
-            }
-            Text(
-                text = availabilityText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+    val calVal = calories.trim().toDoubleOrNull()
+    val proVal = if (protein.isBlank()) 0.0 else protein.trim().toDoubleOrNull()
+    val carbVal = if (carbs.isBlank()) 0.0 else carbs.trim().toDoubleOrNull()
+    val fatVal = if (fat.isBlank()) 0.0 else fat.trim().toDoubleOrNull()
+    val fibVal = if (fiber.isBlank()) 0.0 else fiber.trim().toDoubleOrNull()
+    val weightVal = if (servingWeight.isBlank()) null else servingWeight.trim().toDoubleOrNull()
+    val weightValid = servingWeight.isBlank() || (weightVal != null && weightVal.isFinite() && weightVal > 0.0)
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+    val canSave = !isSaving &&
+        name.isNotBlank() &&
+        weightValid &&
+        calVal != null && calVal.isFinite() && calVal >= 0.0 &&
+        proVal != null && proVal.isFinite() && proVal >= 0.0 &&
+        carbVal != null && carbVal.isFinite() && carbVal >= 0.0 &&
+        fatVal != null && fatVal.isFinite() && fatVal >= 0.0 &&
+        fibVal != null && fibVal.isFinite() && fibVal >= 0.0
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initialMeal == null) "Add Saved Meal" else "Edit Saved Meal") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                HealthConnectHelper.ALL_PERMISSIONS.forEach { perm ->
-                    val granted = perm in state.permissions.granted
-                    AssistChip(
-                        onClick = { if (!granted) onGrantPermissions() },
-                        label = { Text(HealthConnectHelper.humanLabel(perm)) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (granted) Icons.Default.CheckCircle else Icons.Default.Warning,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = if (granted) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.error
-                                }
-                            )
-                        }
-                    )
-                }
-            }
-
-            if (state.permissions.missing.isNotEmpty() &&
-                state.availability == HealthConnectAvailability.AVAILABLE
-            ) {
-                Button(
-                    onClick = onGrantPermissions,
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Name") },
+                    singleLine = true,
                     modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Grant Permissions")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BackgroundSyncCard(
-    enabled: Boolean,
-    onToggle: (Boolean) -> Unit
-) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Background Sync (Every 15 min)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium
-                )
-                Text(
-                    text = "Uses WorkManager when connected to the network",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Switch(
-                checked = enabled,
-                onCheckedChange = onToggle
-            )
-        }
-    }
-}
-
-@Composable
-private fun MacroFactorExportCard(
-    isSignedIn: Boolean,
-    isImporting: Boolean,
-    lastImportResult: MacroFactorImportResult?,
-    onPickExport: () -> Unit
-) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = "MacroFactor Export",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = "Import your MacroFactor spreadsheet to sync daily targets, expenditure (TDEE), and weight trends.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            OutlinedButton(
-                onClick = onPickExport,
-                enabled = isSignedIn && !isImporting,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (isImporting) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.CloudUpload,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                    OutlinedTextField(
+                        value = servingLabel,
+                        onValueChange = { servingLabel = it },
+                        label = { Text("Serving (opt)") },
+                        placeholder = { Text("1 bowl") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = servingWeight,
+                        onValueChange = { servingWeight = it },
+                        label = { Text("Weight (g, opt)") },
+                        isError = !weightValid,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
                     )
                 }
-                Spacer(modifier = Modifier.size(8.dp))
-                Text(if (isImporting) "Uploading…" else "Import MacroFactor Export (.xlsx)")
+                OutlinedTextField(
+                    value = calories,
+                    onValueChange = { calories = it },
+                    label = { Text("Calories (kcal)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = protein,
+                        onValueChange = { protein = it },
+                        label = { Text("Protein (g)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = carbs,
+                        onValueChange = { carbs = it },
+                        label = { Text("Carbs (g)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = fat,
+                        onValueChange = { fat = it },
+                        label = { Text("Fat (g)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = fiber,
+                        onValueChange = { fiber = it },
+                        label = { Text("Fiber (g)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
-
-            lastImportResult?.let { result ->
-                ImportSummaryBanner(result)
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (canSave) {
+                        onSave(
+                            name.trim(),
+                            servingLabel.trim().takeIf { it.isNotEmpty() },
+                            weightVal,
+                            calVal!!,
+                            proVal!!,
+                            carbVal!!,
+                            fatVal!!,
+                            fibVal!!
+                        )
+                    }
+                },
+                enabled = canSave
+            ) {
+                Text(if (isSaving) "Saving…" else "Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isSaving) {
+                Text("Cancel")
             }
         }
-    }
+    )
 }
 
 @Composable

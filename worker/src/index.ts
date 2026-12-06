@@ -19,10 +19,13 @@ import {
 } from "./oauth";
 import {
   handleApiStatus,
+  handleDeleteSavedMeal,
   handleGetSavedMeals,
   handleHealthConnectSync,
   handleRetryFailedSync,
   handleSyncAck,
+  handleUpdateTargetOverrides,
+  handleUpsertSavedMeal,
 } from "./sync";
 
 function htmlPage(title: string, body: string): Response {
@@ -124,7 +127,17 @@ const handler: ExportedHandler<Env> = {
         return await handleRetryFailedSync(request, env);
       }
       if (path === "/api/saved-meals") {
+        if (request.method === "POST" || request.method === "PUT") {
+          return await handleUpsertSavedMeal(request, env);
+        }
         return await handleGetSavedMeals(request, env);
+      }
+      if (path.startsWith("/api/saved-meals/")) {
+        const mealId = path.slice("/api/saved-meals/".length);
+        return await handleDeleteSavedMeal(request, env, mealId);
+      }
+      if (path === "/api/preferences/targets") {
+        return await handleUpdateTargetOverrides(request, env);
       }
       if (path === "/api/import/macrofactor-xlsx") {
         return await handleMacroFactorImport(request, env);

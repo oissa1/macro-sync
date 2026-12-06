@@ -213,17 +213,46 @@ data class SyncQueueSummary(
     val failedWrites: List<FailedWriteSummary> = emptyList()
 )
 
+@Serializable
+data class TargetOverridesDto(
+    val calories: Double? = null,
+    val proteinGrams: Double? = null,
+    val carbsGrams: Double? = null,
+    val fatGrams: Double? = null,
+    val fiberGrams: Double? = null
+) {
+    val hasMacroOverrides: Boolean
+        get() = calories != null || proteinGrams != null || carbsGrams != null || fatGrams != null
+}
+
+@Serializable
+data class UpsertSavedMealRequest(
+    val id: String? = null,
+    val name: String,
+    val servingLabel: String? = null,
+    val servingWeightGrams: Double? = null,
+    val calories: Double,
+    val proteinGrams: Double,
+    val carbsGrams: Double,
+    val fatGrams: Double,
+    val fiberGrams: Double = 0.0
+)
+
 data class StatusSummary(
     val ok: Boolean = true,
     val date: String? = null,
     val consumed: MacroTotals? = null,
     val target: MacroTotals? = null,
+    val baseTarget: MacroTotals? = null,
+    val targetOverrides: TargetOverridesDto = TargetOverridesDto(),
+    val fiberGoalGrams: Double = 30.0,
     val expenditureKcal: Double? = null,
     val expenditureDate: String? = null,
     val latestWeightKg: Double? = null,
     val pendingWritesCount: Int = 0,
     val syncQueue: SyncQueueSummary = SyncQueueSummary(),
     val lastSyncAt: String? = null,
+    val lastImportAt: String? = null,
     val user: MobileAuthUser? = null
 )
 
@@ -443,6 +472,19 @@ object FlexibleParsers {
             )
         }
 
+        val baseTargetObj = root["baseTarget"] as? JsonObject
+        val overridesObj = root["targetOverrides"] as? JsonObject
+        val targetOverrides = TargetOverridesDto(
+            calories = overridesObj?.firstDouble("calories"),
+            proteinGrams = overridesObj?.firstDouble("proteinGrams", "protein_grams"),
+            carbsGrams = overridesObj?.firstDouble("carbsGrams", "carbs_grams"),
+            fatGrams = overridesObj?.firstDouble("fatGrams", "fat_grams"),
+            fiberGrams = overridesObj?.firstDouble("fiberGrams", "fiber_grams")
+        )
+        val fiberGoalGrams = root.firstDouble("fiberGoalGrams", "todayTargetFiberGrams")
+            ?: targetOverrides.fiberGrams
+            ?: 30.0
+
         return StatusSummary(
             ok = root["ok"]?.jsonPrimitive?.booleanOrNull ?: true,
             date = root.firstString("todayDate", "today_date")
@@ -450,6 +492,9 @@ object FlexibleParsers {
                 ?: root.firstString("date"),
             consumed = consumedObj?.toMacroTotals() ?: flatConsumed,
             target = targetObj?.toMacroTotals() ?: flatTarget,
+            baseTarget = baseTargetObj?.toMacroTotals(),
+            targetOverrides = targetOverrides,
+            fiberGoalGrams = fiberGoalGrams,
             expenditureKcal = expenditureKcal,
             expenditureDate = expenditureDate,
             latestWeightKg = latestWeightKg,
@@ -457,6 +502,7 @@ object FlexibleParsers {
             syncQueue = syncQueue,
             lastSyncAt = root.firstString("lastSyncAt", "last_sync_at", "syncedAt")
                 ?: (root["lastSync"] as? JsonObject)?.firstString("syncedAt", "synced_at", "lastSyncAt"),
+            lastImportAt = root.firstString("lastImportAt", "last_import_at"),
             user = user
         )
     }

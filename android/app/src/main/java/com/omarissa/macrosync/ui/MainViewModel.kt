@@ -60,6 +60,8 @@ data class MainUiState(
     val isLoadingSavedMeals: Boolean = false,
     val savedMealsError: String? = null,
     val isLoggingQuickMeal: Boolean = false,
+    val isSavingTargets: Boolean = false,
+    val isManagingSavedMeal: Boolean = false,
     val snackbarMessage: String? = null
 ) {
     val canStepBackward: Boolean get() = selectedDayOffset > -6
@@ -619,7 +621,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         statusError = null
                     )
                 }
-                if (autoSyncIfPending && summary.pendingWritesCount > 0 && !_uiState.value.isSyncing) {
+                // Always quietly pull fresh Health Connect data on app open/resume (throttled),
+                // so entries logged directly in MacroFactor update Live Status without a manual refresh.
+                if (autoSyncIfPending && !_uiState.value.isSyncing) {
                     val permsGranted = _uiState.value.permissions.allCoreGranted ||
                         runCatching { healthConnect.getPermissionSummary().allCoreGranted }.getOrDefault(false)
                     val nowMs = System.currentTimeMillis()
@@ -735,6 +739,137 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isLoadingSavedMeals = false,
                         savedMealsError = e.message ?: "Failed to load saved meals"
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveTargetOverrides(
+        overrides: com.omarissa.macrosync.data.TargetOverridesDto,
+        onSaved: () -> Unit = {}
+    ) {
+        if (!settingsStore.isSignedIn()) return
+        if (_uiState.value.isSavingTargets) return
+
+        val requestServerUrl = settingsStore.serverUrl
+        val requestToken = settingsStore.deviceSyncToken
+        _uiState.update { it.copy(isSavingTargets = true) }
+        viewModelScope.launch {
+            try {
+                apiClient.updateTargetOverrides(
+                    serverUrl = requestServerUrl,
+                    token = requestToken,
+                    overrides = overrides
+                )
+                _uiState.update {
+                    it.copy(
+                        isSavingTargets = false,
+                        snackbarMessage = "Daily targets saved"
+                    )
+                }
+                refreshStatus(autoSyncIfPending = false)
+                onSaved()
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(isSavingTargets = false) }
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isSavingTargets = false,
+                        snackbarMessage = "Failed to save targets: ${e.message ?: "Unknown error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun upsertSavedMeal(
+        id: String?,
+        name: String,
+        servingLabel: String?,
+        servingWeightGrams: Double?,
+        calories: Double,
+        proteinGrams: Double,
+        carbsGrams: Double,
+        fatGrams: Double,
+        fiberGrams: Double,
+        onSaved: () -> Unit = {}
+    ) {
+        if (!settingsStore.isSignedIn()) return
+        if (_uiState.value.isManagingSavedMeal) return
+
+        val requestServerUrl = settingsStore.serverUrl
+        val requestToken = settingsStore.deviceSyncToken
+        _uiState.update { it.copy(isManagingSavedMeal = true) }
+        viewModelScope.launch {
+            try {
+                apiClient.upsertSavedMeal(
+                    serverUrl = requestServerUrl,
+                    token = requestToken,
+                    mealRequest = com.omarissa.macrosync.data.UpsertSavedMealRequest(
+                        id = id,
+                        name = name.trim(),
+                        servingLabel = servingLabel?.trim()?.takeIf { it.isNotEmpty() },
+                        servingWeightGrams = servingWeightGrams?.takeIf { it.isFinite() && it > 0.0 },
+                        calories = calories.coerceAtLeast(0.0),
+                        proteinGrams = proteinGrams.coerceAtLeast(0.0),
+                        carbsGrams = carbsGrams.coerceAtLeast(0.0),
+                        fatGrams = fatGrams.coerceAtLeast(0.0),
+                        fiberGrams = fiberGrams.coerceAtLeast(0.0)
+                    )
+                )
+                _uiState.update {
+                    it.copy(
+                        isManagingSavedMeal = false,
+                        snackbarMessage = if (id == null) "Saved \"$name\"" else "Updated \"$name\""
+                    )
+                }
+                loadSavedMeals()
+                onSaved()
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(isManagingSavedMeal = false) }
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isManagingSavedMeal = false,
+                        snackbarMessage = "Failed to save meal: ${e.message ?: "Unknown error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteSavedMeal(meal: SavedMealDto) {
+        if (!settingsStore.isSignedIn()) return
+        if (_uiState.value.isManagingSavedMeal) return
+
+        val requestServerUrl = settingsStore.serverUrl
+        val requestToken = settingsStore.deviceSyncToken
+        _uiState.update { it.copy(isManagingSavedMeal = true) }
+        viewModelScope.launch {
+            try {
+                apiClient.deleteSavedMeal(
+                    serverUrl = requestServerUrl,
+                    token = requestToken,
+                    mealId = meal.id
+                )
+                _uiState.update {
+                    it.copy(
+                        isManagingSavedMeal = false,
+                        savedMeals = it.savedMeals.filterNot { item -> item.id == meal.id },
+                        snackbarMessage = "Deleted \"${meal.name}\""
+                    )
+                }
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(isManagingSavedMeal = false) }
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isManagingSavedMeal = false,
+                        snackbarMessage = "Failed to delete meal: ${e.message ?: "Unknown error"}"
                     )
                 }
             }
