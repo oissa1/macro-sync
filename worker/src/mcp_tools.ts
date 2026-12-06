@@ -927,7 +927,7 @@ export async function dispatchTool(
         throw new ToolValidationError("startDate must be on or before endDate.");
       }
 
-      const [aggRes, targetsRes, pendingRes] = await Promise.all([
+      const [aggRes, targetsRes, pendingRes, targetOverrides] = await Promise.all([
         env.DB.prepare(
           `SELECT date,
             SUM(calories) AS calories,
@@ -964,6 +964,7 @@ export async function dispatchTool(
         )
           .bind(userId, userId)
           .all<{ payload_json: string }>(),
+        getUserTargetOverrides(env.DB, userId),
       ]);
 
       const targetsByDow = new Map<number, DailyTargetRow>();
@@ -1016,7 +1017,7 @@ export async function dispatchTool(
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([date, totals]) => {
           const dow = getDayOfWeekMon0(date);
-          const target = targetsByDow.get(dow);
+          const effectiveTarget = applyTargetOverrides(targetsByDow.get(dow) ?? null, targetOverrides);
           return {
             date,
             dayName: DAY_NAMES[dow],
@@ -1028,20 +1029,21 @@ export async function dispatchTool(
               fatGrams: round1(totals.fatGrams),
               fiberGrams: round1(totals.fiberGrams),
             },
-            target: target
+            target: effectiveTarget
               ? {
-                  calories: round1(target.calories),
-                  proteinGrams: round1(target.protein_g),
-                  carbsGrams: round1(target.carbs_g),
-                  fatGrams: round1(target.fat_g),
+                  calories: effectiveTarget.calories,
+                  proteinGrams: effectiveTarget.proteinGrams,
+                  carbsGrams: effectiveTarget.carbsGrams,
+                  fatGrams: effectiveTarget.fatGrams,
+                  fiberGrams: effectiveTarget.fiberGrams,
                 }
               : null,
-            delta: target
+            delta: effectiveTarget
               ? {
-                  calories: round1(totals.calories - target.calories),
-                  proteinGrams: round1(totals.proteinGrams - target.protein_g),
-                  carbsGrams: round1(totals.carbsGrams - target.carbs_g),
-                  fatGrams: round1(totals.fatGrams - target.fat_g),
+                  calories: round1(totals.calories - effectiveTarget.calories),
+                  proteinGrams: round1(totals.proteinGrams - effectiveTarget.proteinGrams),
+                  carbsGrams: round1(totals.carbsGrams - effectiveTarget.carbsGrams),
+                  fatGrams: round1(totals.fatGrams - effectiveTarget.fatGrams),
                 }
               : null,
           };
@@ -2054,7 +2056,7 @@ export async function dispatchTool(
       }
       const weekEndDate = addDays(weekStartDate, 6);
 
-      const [aggRes, targetsRes, pendingRes, expRes] = await Promise.all([
+      const [aggRes, targetsRes, pendingRes, expRes, targetOverrides] = await Promise.all([
         env.DB.prepare(
           `SELECT date,
             SUM(calories) AS calories,
@@ -2091,6 +2093,7 @@ export async function dispatchTool(
         )
           .bind(userId, weekStartDate, weekEndDate)
           .all<Pick<ExpenditureRow, "date" | "expenditure_kcal">>(),
+        getUserTargetOverrides(env.DB, userId),
       ]);
 
       const targetsByDow = new Map<number, DailyTargetRow>();
@@ -2152,13 +2155,13 @@ export async function dispatchTool(
       for (let i = 0; i < 7; i++) {
         const date = addDays(weekStartDate, i);
         const dow = getDayOfWeekMon0(date);
-        const target = targetsByDow.get(dow);
+        const effectiveTarget = applyTargetOverrides(targetsByDow.get(dow) ?? null, targetOverrides);
         const intake = intakeByDate.get(date);
         const hasIntake = intake !== undefined && intake.entryCount > 0;
         const consumedCalories = hasIntake ? round1(intake.calories) : 0;
         const consumedProteinGrams = hasIntake ? round1(intake.proteinGrams) : 0;
-        const targetCalories = target ? round1(target.calories) : null;
-        const targetProteinGrams = target ? round1(target.protein_g) : null;
+        const targetCalories = effectiveTarget ? effectiveTarget.calories : null;
+        const targetProteinGrams = effectiveTarget ? effectiveTarget.proteinGrams : null;
         const rawExp = expByDate.get(date);
         const expenditureKcal = rawExp !== undefined ? round1(rawExp) : null;
         const netVsExpenditureKcal =
@@ -2170,8 +2173,8 @@ export async function dispatchTool(
           daysWithIntake++;
           totalCaloriesConsumed += intake.calories;
           totalProteinConsumed += intake.proteinGrams;
-          if (target) {
-            totalCaloriesTarget += target.calories;
+          if (effectiveTarget) {
+            totalCaloriesTarget += effectiveTarget.calories;
             consumedCaloriesOnTargetDays += intake.calories;
             daysWithTargetAndIntake++;
           }

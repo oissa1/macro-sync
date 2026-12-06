@@ -963,20 +963,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun logFoodEntryAgainToday(entry: TodayFoodEntry) {
+        logNutritionDirectly(
+            payload = PendingNutritionPayload(
+                name = entry.name,
+                mealType = inferMealTypeForNow(),
+                calories = entry.calories.coerceAtLeast(0.0),
+                proteinGrams = entry.proteinGrams.coerceAtLeast(0.0),
+                carbsGrams = entry.carbsGrams.coerceAtLeast(0.0),
+                fatGrams = entry.fatGrams.coerceAtLeast(0.0),
+                fiberGrams = entry.fiberGrams.coerceAtLeast(0.0),
+                sodiumMg = entry.sodiumMg,
+                saturatedFatGrams = entry.saturatedFatGrams,
+                sugarGrams = entry.sugarGrams
+            ),
+            displayName = entry.name,
+            targetDayOffset = 0,
+            snackbarSuccessMessage = "Logged ${entry.name} for today",
+            onLogged = {}
+        )
+    }
+
     private fun logNutritionDirectly(
         payload: PendingNutritionPayload,
         displayName: String,
+        targetDayOffset: Int = _uiState.value.selectedDayOffset,
+        snackbarSuccessMessage: String? = null,
         onLogged: () -> Unit
     ) {
         if (_uiState.value.isLoggingQuickMeal) return
         _uiState.update { it.copy(isLoggingQuickMeal = true) }
         viewModelScope.launch {
             try {
-                val now = Instant.now()
+                val zoneId = ZoneId.systemDefault()
+                val recordInstant = if (targetDayOffset < 0) {
+                    LocalDate.now(zoneId)
+                        .plusDays(targetDayOffset.toLong())
+                        .atTime(12, 0)
+                        .atZone(zoneId)
+                        .toInstant()
+                } else {
+                    Instant.now()
+                }
                 val record = HealthConnectMappers.pendingNutritionToRecord(
                     payload = payload,
-                    zoneId = ZoneId.systemDefault(),
-                    now = now
+                    zoneId = zoneId,
+                    now = recordInstant
                 )
                 healthConnect.insertNutrition(record)
                 loadTodayEntriesInternal()
@@ -996,7 +1028,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isLoggingQuickMeal = false,
-                        snackbarMessage = "Logged $displayName"
+                        snackbarMessage = snackbarSuccessMessage ?: "Logged $displayName"
                     )
                 }
                 onLogged()

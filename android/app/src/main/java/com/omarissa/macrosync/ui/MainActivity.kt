@@ -116,6 +116,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -349,7 +350,22 @@ private fun MacroSyncScreen(
                     onSyncNow = { viewModel.triggerSyncNow() },
                     onStepDate = viewModel::stepFoodLogDate,
                     onEditEntry = viewModel::editFoodEntry,
-                    onDeleteEntry = viewModel::deleteFoodEntry
+                    onDeleteEntry = viewModel::deleteFoodEntry,
+                    onLogEntryAgainToday = viewModel::logFoodEntryAgainToday,
+                    onSaveEntryAsSavedMeal = { entry ->
+                        val (cleanName, parsedWeight) = extractTrailingWeightGrams(entry.name)
+                        viewModel.upsertSavedMeal(
+                            id = null,
+                            name = cleanName,
+                            servingLabel = "1 serving",
+                            servingWeightGrams = parsedWeight,
+                            calories = entry.calories,
+                            proteinGrams = entry.proteinGrams,
+                            carbsGrams = entry.carbsGrams,
+                            fatGrams = entry.fatGrams,
+                            fiberGrams = entry.fiberGrams
+                        )
+                    }
                 )
             }
         }
@@ -358,6 +374,8 @@ private fun MacroSyncScreen(
     if (showQuickAddSheet && state.isSignedIn && state.permissions.allCoreGranted) {
         QuickAddMealBottomSheet(
             savedMeals = state.savedMeals,
+            selectedDayOffset = state.selectedDayOffset,
+            selectedDateLabel = state.selectedDateLabel,
             isLoadingSavedMeals = state.isLoadingSavedMeals,
             savedMealsError = state.savedMealsError,
             isLogging = state.isLoggingQuickMeal,
@@ -435,7 +453,9 @@ private fun HomeContent(
     onSyncNow: () -> Unit,
     onStepDate: (Int) -> Unit,
     onEditEntry: (TodayFoodEntry, String, Double, Double, Double, Double, Double) -> Unit,
-    onDeleteEntry: (TodayFoodEntry) -> Unit
+    onDeleteEntry: (TodayFoodEntry) -> Unit,
+    onLogEntryAgainToday: (TodayFoodEntry) -> Unit,
+    onSaveEntryAsSavedMeal: (TodayFoodEntry) -> Unit
 ) {
     val swipeThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
     val currentStepDate by rememberUpdatedState(onStepDate)
@@ -489,7 +509,9 @@ private fun HomeContent(
             editingEntryId = state.editingEntryId,
             onStepDate = onStepDate,
             onEditEntry = onEditEntry,
-            onDeleteEntry = onDeleteEntry
+            onDeleteEntry = onDeleteEntry,
+            onLogEntryAgainToday = onLogEntryAgainToday,
+            onSaveEntryAsSavedMeal = onSaveEntryAsSavedMeal
         )
 
         if (state.isSignedIn && state.permissions.allCoreGranted) {
@@ -627,9 +649,17 @@ private fun SettingsContent(
         else -> "Auto (MacroFactor) • Fiber ${fiberGoal} g"
     }
 
+    val lastImportInstant = state.status?.lastImportAt
+        ?.takeIf { it.isNotBlank() }
+        ?.let { runCatching { Instant.parse(it.trim()) }.getOrNull() }
+    val importDaysOld = lastImportInstant?.let {
+        ChronoUnit.DAYS.between(it, Instant.now()).coerceAtLeast(0L)
+    }
+    val isImportStale = importDaysOld != null && importDaysOld >= 14L
     val importSubtitle = when {
         !state.isSignedIn -> "Sign in to import .xlsx exports"
         state.isImporting -> "Uploading…"
+        isImportStale -> "Last imported $importDaysOld days ago — refresh recommended"
         !state.status?.lastImportAt.isNullOrBlank() ->
             "Last imported ${formatLastSyncTimestamp(state.status?.lastImportAt.orEmpty())}"
         else -> "Tap to import .xlsx"
@@ -681,6 +711,11 @@ private fun SettingsContent(
                 SettingsRow(
                     title = "Import MacroFactor Export (.xlsx)",
                     subtitle = importSubtitle,
+                    subtitleColor = if (isImportStale && state.isSignedIn && !state.isImporting) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     enabled = state.isSignedIn && !state.isImporting,
                     onClick = onPickExport,
                     trailing = {
@@ -1211,10 +1246,58 @@ private fun FoodLogCard(
     editingEntryId: String?,
     onStepDate: (Int) -> Unit,
     onEditEntry: (TodayFoodEntry, String, Double, Double, Double, Double, Double) -> Unit,
-    onDeleteEntry: (TodayFoodEntry) -> Unit
+    onDeleteEntry: (TodayFoodEntry) -> Unit,
+    onLogEntryAgainToday: (TodayFoodEntry) -> Unit,
+    onSaveEntryAsSavedMeal: (TodayFoodEntry) -> Unit
 ) {
     var pendingDeleteEntry by remember { mutableStateOf<TodayFoodEntry?>(null) }
     var pendingEditEntry by remember { mutableStateOf<TodayFoodEntry?>(null) }
+    var pendingActionEntry by remember { mutableStateOf<TodayFoodEntry?>(null) }
+
+    pendingActionEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { pendingActionEntry = null },
+            title = {
+                Text(
+                    text = entry.name,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "${entry.calories.roundToInt()} kcal • ${entry.proteinGrams.roundToInt()}P • ${entry.carbsGrams.roundToInt()}C • ${entry.fatGrams.roundToInt()}F • ${entry.fiberGrams.roundToInt()}f",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            pendingActionEntry = null
+                            onLogEntryAgainToday(entry)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Log again today")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            pendingActionEntry = null
+                            onSaveEntryAsSavedMeal(entry)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Save as Saved Meal")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pendingActionEntry = null }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
 
     pendingDeleteEntry?.let { entry ->
         AlertDialog(
@@ -1344,6 +1427,7 @@ private fun FoodLogCard(
                             isDeleting = deletingEntryId == entry.hcRecordId,
                             isEditing = editingEntryId == entry.hcRecordId,
                             actionsEnabled = deletingEntryId == null && editingEntryId == null,
+                            onRowClick = { pendingActionEntry = entry },
                             onEditClick = { pendingEditEntry = entry },
                             onDeleteClick = { pendingDeleteEntry = entry }
                         )
@@ -1360,6 +1444,7 @@ private fun FoodEntryRow(
     isDeleting: Boolean,
     isEditing: Boolean,
     actionsEnabled: Boolean,
+    onRowClick: () -> Unit,
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
@@ -1367,7 +1452,9 @@ private fun FoodEntryRow(
     val sourceLabel = HealthConnectMappers.formatSourceAppLabel(entry.sourceApp)
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = actionsEnabled && !isEditing && !isDeleting, onClick = onRowClick),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1636,6 +1723,8 @@ private fun EditFoodEntryDialog(
 @Composable
 private fun QuickAddMealBottomSheet(
     savedMeals: List<SavedMealDto>,
+    selectedDayOffset: Int,
+    selectedDateLabel: String,
     isLoadingSavedMeals: Boolean,
     savedMealsError: String?,
     isLogging: Boolean,
@@ -1671,7 +1760,7 @@ private fun QuickAddMealBottomSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Log Meal",
+                text = if (selectedDayOffset < 0) "Log Meal — $selectedDateLabel" else "Log Meal",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold
             )

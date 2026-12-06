@@ -3397,6 +3397,87 @@ describe("MCP delete_food & edit_food Tools + Sync Ack", () => {
     expect(mcpJson.result.structuredContent.target.proteinGrams).toBe(180);
     expect(mcpJson.result.structuredContent.target.fiberGrams).toBe(35);
 
+    // Log food on 2026-12-02 and verify get_nutrition_history & get_weekly_adherence also apply the overrides
+    await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 20,
+        method: "tools/call",
+        params: {
+          name: "log_food",
+          arguments: {
+            name: "Override Test Meal",
+            calories: 1000,
+            proteinGrams: 80,
+            carbsGrams: 100,
+            fatGrams: 30,
+            date: "2026-12-02",
+          },
+        },
+      }),
+    });
+
+    const histRes = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 21,
+        method: "tools/call",
+        params: {
+          name: "get_nutrition_history",
+          arguments: { startDate: "2026-12-02", endDate: "2026-12-02" },
+        },
+      }),
+    });
+    const histJson = (await histRes.json()) as {
+      result: {
+        structuredContent: {
+          days: Array<{ target: { calories: number; proteinGrams: number; fiberGrams: number } }>;
+        };
+      };
+    };
+    expect(histJson.result.structuredContent.days[0]?.target.calories).toBe(2440);
+    expect(histJson.result.structuredContent.days[0]?.target.proteinGrams).toBe(180);
+    expect(histJson.result.structuredContent.days[0]?.target.fiberGrams).toBe(35);
+
+    const weeklyRes = await invoke(env, "/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 22,
+        method: "tools/call",
+        params: {
+          name: "get_weekly_adherence",
+          arguments: { weekStartDate: "2026-11-30" },
+        },
+      }),
+    });
+    const weeklyJson = (await weeklyRes.json()) as {
+      result: {
+        structuredContent: {
+          totalCaloriesTarget: number;
+          days: Array<{ date: string; targetCalories: number; targetProteinGrams: number }>;
+        };
+      };
+    };
+    expect(weeklyJson.result.structuredContent.totalCaloriesTarget).toBe(2440);
+    const wed = weeklyJson.result.structuredContent.days.find((d) => d.date === "2026-12-02");
+    expect(wed?.targetCalories).toBe(2440);
+    expect(wed?.targetProteinGrams).toBe(180);
+
     // 3. Reset macro overrides back to Auto (keep fiber = 25g) -> returns MacroFactor's 2400 kcal
     await invoke(env, "/api/preferences/targets", {
       method: "PUT",
