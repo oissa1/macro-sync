@@ -13,9 +13,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -96,6 +99,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -2190,17 +2195,18 @@ internal fun QuickAddMealSheetContent(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
+                            val palette = macroAccentColors()
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp, vertical = 12.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                PortionMetricBadge(label = "Calories", value = "$scaledKcal")
-                                PortionMetricBadge(label = "Protein", value = "${scaledP}g")
-                                PortionMetricBadge(label = "Carbs", value = "${scaledC}g")
-                                PortionMetricBadge(label = "Fat", value = "${scaledF}g")
-                                PortionMetricBadge(label = "Fiber", value = "${scaledFiber}g")
+                                PortionMetricBadge(label = "Calories", value = "$scaledKcal", accentColor = palette.calories)
+                                PortionMetricBadge(label = "Protein", value = "${scaledP}g", accentColor = palette.protein)
+                                PortionMetricBadge(label = "Carbs", value = "${scaledC}g", accentColor = palette.carbs)
+                                PortionMetricBadge(label = "Fat", value = "${scaledF}g", accentColor = palette.fat)
+                                PortionMetricBadge(label = "Fiber", value = "${scaledFiber}g", accentColor = palette.fiber)
                             }
                         }
 
@@ -2475,9 +2481,52 @@ internal fun QuickAddMealSheetContent(
     }
 }
 
+private data class MacroPalette(
+    val calories: Color,
+    val protein: Color,
+    val carbs: Color,
+    val fat: Color,
+    val fiber: Color
+)
+
 @Composable
-private fun PortionMetricBadge(label: String, value: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+private fun macroAccentColors(): MacroPalette {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    return if (isDark) {
+        MacroPalette(
+            calories = Color(0xFF2DD4BF),
+            protein = Color(0xFFF87171),
+            carbs = Color(0xFF60A5FA),
+            fat = Color(0xFFFBBF24),
+            fiber = Color(0xFF4ADE80)
+        )
+    } else {
+        MacroPalette(
+            calories = Color(0xFF0D9488),
+            protein = Color(0xFFDC2626),
+            carbs = Color(0xFF2563EB),
+            fat = Color(0xFFD97706),
+            fiber = Color(0xFF16A34A)
+        )
+    }
+}
+
+@Composable
+private fun PortionMetricBadge(
+    label: String,
+    value: String,
+    accentColor: Color = MaterialTheme.colorScheme.primary
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(20.dp)
+                .height(3.dp)
+                .background(color = accentColor, shape = RoundedCornerShape(2.dp))
+        )
         Text(
             text = value,
             style = MaterialTheme.typography.titleMedium,
@@ -2508,36 +2557,42 @@ private fun MacroProgressSection(
     target: MacroTotals?,
     fiberGoalGrams: Double = DEFAULT_DAILY_FIBER_GOAL_GRAMS
 ) {
+    val palette = macroAccentColors()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         MacroBarRow(
             label = "Calories",
             consumed = consumed?.calories ?: 0.0,
             target = target?.calories,
-            unit = "kcal"
+            unit = "kcal",
+            barColor = palette.calories
         )
         MacroBarRow(
             label = "Protein",
             consumed = consumed?.proteinGrams ?: 0.0,
             target = target?.proteinGrams,
-            unit = "g"
+            unit = "g",
+            barColor = palette.protein
         )
         MacroBarRow(
             label = "Carbs",
             consumed = consumed?.carbsGrams ?: 0.0,
             target = target?.carbsGrams,
-            unit = "g"
+            unit = "g",
+            barColor = palette.carbs
         )
         MacroBarRow(
             label = "Fat",
             consumed = consumed?.fatGrams ?: 0.0,
             target = target?.fatGrams,
-            unit = "g"
+            unit = "g",
+            barColor = palette.fat
         )
         MacroBarRow(
             label = "Fiber",
             consumed = consumed?.fiberGrams ?: 0.0,
             target = target?.fiberGrams ?: fiberGoalGrams,
             unit = "g",
+            barColor = palette.fiber,
             isMinimumGoal = true
         )
     }
@@ -2551,6 +2606,7 @@ private fun MacroBarRow(
     consumed: Double,
     target: Double?,
     unit: String,
+    barColor: Color = MaterialTheme.colorScheme.primary,
     isMinimumGoal: Boolean = false
 ) {
     val consumedInt = consumed.roundToInt()
@@ -2605,7 +2661,9 @@ private fun MacroBarRow(
                 progress = { (consumed / target).toFloat().coerceIn(0f, 1f) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
+                    .height(6.dp),
+                color = barColor,
+                trackColor = barColor.copy(alpha = 0.20f)
             )
         }
     }
