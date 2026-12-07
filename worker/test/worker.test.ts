@@ -4,6 +4,7 @@ import { pkceS256Challenge, randomBase64Url, signHs256Jwt, verifyHs256Jwt } from
 import { getWebSession, validateOAuthNext } from "../src/google_auth";
 import { parseMacroFactorWorkbook } from "../src/import_xlsx";
 import worker from "../src/index";
+import { resetRateLimitStoreForTests } from "../src/rate_limit";
 import { buildRecordedIsoTimestamp } from "../src/time";
 import { createMockExecutionContext, createTestEnv } from "./d1_sqlite_helper";
 
@@ -3873,5 +3874,53 @@ describe("Public Web Pages (Landing, Support, Privacy)", () => {
     expect(html).toContain("Cloudflare D1");
     expect(html).toContain("never sold or shared with third parties");
     expect(html).toContain("revoke access or sign out at any time");
+  });
+
+  it("rate limits excessive per-IP requests on /oauth/register while isolating different IPs", async () => {
+    resetRateLimitStoreForTests();
+    try {
+      const env = createTestEnv();
+      const ipA = "198.51.100.10";
+      const ipB = "198.51.100.11";
+
+      for (let i = 0; i < 20; i++) {
+        const res = await invoke(env, "/oauth/register", {
+          method: "POST",
+          headers: {
+            "CF-Connecting-IP": ipA,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({}),
+        });
+        expect(res.status).not.toBe(429);
+      }
+
+      const blocked = await invoke(env, "/oauth/register", {
+        method: "POST",
+        headers: {
+          "CF-Connecting-IP": ipA,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({}),
+      });
+      expect(blocked.status).toBe(429);
+      const retryAfter = Number(blocked.headers.get("Retry-After"));
+      expect(Number.isFinite(retryAfter) && retryAfter > 0).toBe(true);
+      const blockedJson = (await blocked.json()) as { ok: boolean; error: string };
+      expect(blockedJson.ok).toBe(false);
+
+      // Different IP is unaffected
+      const otherIpRes = await invoke(env, "/oauth/register", {
+        method: "POST",
+        headers: {
+          "CF-Connecting-IP": ipB,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({}),
+      });
+      expect(otherIpRes.status).not.toBe(429);
+    } finally {
+      resetRateLimitStoreForTests();
+    }
   });
 });

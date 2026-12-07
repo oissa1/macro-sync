@@ -18,6 +18,7 @@ import {
   handleTokenEndpoint,
 } from "./oauth";
 import { renderLandingPage, renderPrivacyPage, renderSupportPage } from "./pages";
+import { checkRateLimit } from "./rate_limit";
 import {
   handleApiStatus,
   handleDeleteSavedMeal,
@@ -49,6 +50,11 @@ const handler: ExportedHandler<Env> = {
       // Health check
       if (path === "/health" && request.method === "GET") {
         return jsonResponse({ ok: true, service: "macro-sync-worker" });
+      }
+
+      const rateLimited = checkRateLimit(request, path);
+      if (rateLimited) {
+        return rateLimited;
       }
 
       // OAuth 2.1 Discovery (RFC 9728 & RFC 8414)
