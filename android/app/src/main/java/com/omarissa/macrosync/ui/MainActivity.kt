@@ -1884,6 +1884,35 @@ private fun QuickAddMealBottomSheet(
     }
 }
 
+private const val GRAMS_PER_OZ = 28.349523125
+
+private fun extractServingUnitLabel(servingLabel: String?): String {
+    val trimmed = servingLabel?.trim().orEmpty()
+    if (trimmed.isEmpty()) return "serving"
+    val stripped = trimmed.replace(Regex("^\\d+(?:\\.\\d+)?\\s*"), "").trim()
+    return stripped.ifEmpty { trimmed }
+}
+
+private fun formatPortionGrams(grams: Double): String {
+    val rounded = grams.roundToInt().toDouble()
+    return if (abs(grams - rounded) < 0.05) {
+        "${rounded.toInt()} g"
+    } else {
+        String.format(Locale.US, "%.1f g", grams)
+    }
+}
+
+private fun formatPortionInput(value: Double, unit: String): String {
+    val decimals = if (unit == "g") 1 else 2
+    val roundedInt = value.roundToInt().toDouble()
+    if (abs(value - roundedInt) < 0.005) {
+        return roundedInt.toInt().toString()
+    }
+    return String.format(Locale.US, "%.${decimals}f", value)
+        .trimEnd('0')
+        .trimEnd('.')
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun QuickAddMealSheetContent(
@@ -1897,14 +1926,15 @@ internal fun QuickAddMealSheetContent(
     onLogSavedMeal: (SavedMealDto, Double, Double?) -> Unit,
     onLogCustomMeal: (name: String, calories: Double, protein: Double, carbs: Double, fat: Double, fiber: Double, weightGrams: Double?) -> Unit,
     initialSelectedTab: Int = 0,
-    initialScaleByWeightMode: Boolean = false,
-    initialWeightGramsInput: String = ""
+    initialSelectedMealId: String? = null,
+    initialPortionUnit: String = "serving",
+    initialPortionAmount: String = "1"
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(initialSelectedTab) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var selectedMultiplier by rememberSaveable { mutableDoubleStateOf(1.0) }
-    var scaleByWeightMode by rememberSaveable { mutableStateOf(initialScaleByWeightMode) }
-    var weightGramsInput by rememberSaveable { mutableStateOf(initialWeightGramsInput) }
+    var selectedMealId by rememberSaveable { mutableStateOf(initialSelectedMealId) }
+    var portionUnit by rememberSaveable { mutableStateOf(initialPortionUnit) }
+    var portionAmountInput by rememberSaveable { mutableStateOf(initialPortionAmount) }
 
     var customName by rememberSaveable { mutableStateOf("") }
     var customCalories by rememberSaveable { mutableStateOf("") }
@@ -1931,228 +1961,16 @@ internal fun QuickAddMealSheetContent(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("Saved Meals") }
+                    text = { Text("Quick Add") }
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("Quick Add") }
+                    text = { Text("Saved Meals") }
                 )
             }
 
             if (selectedTab == 0) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search saved meals…") },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = null
-                        )
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(0.5 to "0.5x", 1.0 to "1x", 1.5 to "1.5x", 2.0 to "2x").forEach { (value, label) ->
-                        FilterChip(
-                            selected = !scaleByWeightMode && selectedMultiplier == value,
-                            onClick = {
-                                scaleByWeightMode = false
-                                selectedMultiplier = value
-                            },
-                            label = { Text(label) }
-                        )
-                    }
-                    FilterChip(
-                        selected = scaleByWeightMode,
-                        onClick = { scaleByWeightMode = !scaleByWeightMode },
-                        label = { Text("g") }
-                    )
-                }
-
-                if (scaleByWeightMode) {
-                    OutlinedTextField(
-                        value = weightGramsInput,
-                        onValueChange = { weightGramsInput = it },
-                        label = { Text("Portion weight (g)") },
-                        placeholder = { Text("e.g. 175") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                val parsedWeightGrams = if (scaleByWeightMode) {
-                    weightGramsInput.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
-                } else {
-                    null
-                }
-
-                val filteredMeals = remember(savedMeals, searchQuery) {
-                    val q = searchQuery.trim().lowercase(Locale.US)
-                    if (q.isEmpty()) {
-                        savedMeals
-                    } else {
-                        savedMeals.filter { meal ->
-                            meal.name.lowercase(Locale.US).contains(q) ||
-                                (meal.servingLabel?.lowercase(Locale.US)?.contains(q) == true) ||
-                                (meal.notes?.lowercase(Locale.US)?.contains(q) == true)
-                        }
-                    }
-                }
-
-                when {
-                    isLoadingSavedMeals && savedMeals.isEmpty() -> {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 24.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                            Spacer(modifier = Modifier.size(12.dp))
-                            Text("Loading saved meals…", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                    !savedMealsError.isNullOrBlank() && savedMeals.isEmpty() -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = savedMealsError,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                            OutlinedButton(onClick = onRetryLoadSavedMeals) {
-                                Text("Retry")
-                            }
-                        }
-                    }
-                    filteredMeals.isEmpty() -> {
-                        Text(
-                            text = if (savedMeals.isEmpty()) {
-                                "No saved meals yet. Ask Gemini to save a meal or import a MacroFactor export."
-                            } else {
-                                "No saved meals match \"$searchQuery\"."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 16.dp)
-                        )
-                    }
-                    else -> {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 360.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(filteredMeals, key = { it.id }) { meal ->
-                                val servingWeight = meal.servingWeightGrams?.takeIf { it > 0.0 }
-                                val useWeight = parsedWeightGrams != null && servingWeight != null
-                                val effectiveScale = if (useWeight) {
-                                    parsedWeightGrams!! / servingWeight!!
-                                } else {
-                                    selectedMultiplier
-                                }
-                                val scaledKcal = (meal.calories * effectiveScale).roundToInt()
-                                val scaledP = (meal.proteinGrams * effectiveScale).roundToInt()
-                                val scaledC = (meal.carbsGrams * effectiveScale).roundToInt()
-                                val scaledF = (meal.fatGrams * effectiveScale).roundToInt()
-                                val scaledFiber = (meal.fiberGrams * effectiveScale).roundToInt()
-
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                                        ) {
-                                            Text(
-                                                text = meal.name,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            val subtitleParts = buildList {
-                                                meal.servingLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
-                                                servingWeight?.let { w ->
-                                                    val wStr = if (w % 1.0 == 0.0) "${w.toInt()}g" else String.format(Locale.US, "%.1fg", w)
-                                                    if (meal.servingLabel?.contains(wStr, ignoreCase = true) != true) {
-                                                        add(wStr)
-                                                    }
-                                                }
-                                                if (useWeight) {
-                                                    val gStr = if (parsedWeightGrams!! % 1.0 == 0.0) {
-                                                        "${parsedWeightGrams.toInt()}g"
-                                                    } else {
-                                                        String.format(Locale.US, "%.1fg", parsedWeightGrams)
-                                                    }
-                                                    add("→ $gStr")
-                                                }
-                                            }
-                                            if (subtitleParts.isNotEmpty()) {
-                                                Text(
-                                                    text = subtitleParts.joinToString(" • "),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Text(
-                                                text = "$scaledKcal kcal • ${scaledP}P • ${scaledC}C • ${scaledF}F • ${scaledFiber}f",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        FilledTonalButton(
-                                            onClick = {
-                                                onLogSavedMeal(
-                                                    meal,
-                                                    selectedMultiplier,
-                                                    if (useWeight) parsedWeightGrams else null
-                                                )
-                                            },
-                                            enabled = !isLogging
-                                        ) {
-                                            if (isLogging) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(16.dp),
-                                                    strokeWidth = 2.dp
-                                                )
-                                            } else {
-                                                Text("Log")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
                 val cal = customCalories.trim().toDoubleOrNull()
                 val customWeightVal = if (customWeightGrams.isBlank()) null else customWeightGrams.trim().toDoubleOrNull()
                 val weightValid = customWeightGrams.isBlank() ||
@@ -2275,7 +2093,358 @@ internal fun QuickAddMealSheetContent(
                         }
                     }
                 }
+            } else {
+                val selectedMeal = remember(savedMeals, selectedMealId) {
+                    selectedMealId?.let { id -> savedMeals.firstOrNull { it.id == id } }
+                }
+
+                if (selectedMeal != null) {
+                    val servingWeight = selectedMeal.servingWeightGrams?.takeIf { it > 0.0 }
+                    val servingUnitLabel = extractServingUnitLabel(selectedMeal.servingLabel)
+                    val activeUnit = if (servingWeight == null) "serving" else portionUnit
+                    val parsedAmount = portionAmountInput.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                    val effectiveGrams = when {
+                        parsedAmount == null || servingWeight == null -> null
+                        activeUnit == "g" -> parsedAmount
+                        activeUnit == "oz" -> parsedAmount * GRAMS_PER_OZ
+                        else -> parsedAmount * servingWeight
+                    }
+                    val effectiveScale = when {
+                        parsedAmount == null -> 0.0
+                        activeUnit == "serving" || servingWeight == null -> parsedAmount
+                        else -> (effectiveGrams ?: 0.0) / servingWeight
+                    }
+
+                    val scaledKcal = (selectedMeal.calories * effectiveScale).roundToInt()
+                    val scaledP = (selectedMeal.proteinGrams * effectiveScale).roundToInt()
+                    val scaledC = (selectedMeal.carbsGrams * effectiveScale).roundToInt()
+                    val scaledF = (selectedMeal.fatGrams * effectiveScale).roundToInt()
+                    val scaledFiber = (selectedMeal.fiberGrams * effectiveScale).roundToInt()
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            IconButton(
+                                onClick = { selectedMealId = null },
+                                enabled = !isLogging
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back to saved meals"
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = selectedMeal.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val baseParts = buildList {
+                                    selectedMeal.servingLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    servingWeight?.let { add(formatPortionGrams(it)) }
+                                }
+                                if (baseParts.isNotEmpty()) {
+                                    Text(
+                                        text = baseParts.joinToString(" • "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                PortionMetricBadge(label = "Calories", value = "$scaledKcal")
+                                PortionMetricBadge(label = "Protein", value = "${scaledP}g")
+                                PortionMetricBadge(label = "Carbs", value = "${scaledC}g")
+                                PortionMetricBadge(label = "Fat", value = "${scaledF}g")
+                                PortionMetricBadge(label = "Fiber", value = "${scaledFiber}g")
+                            }
+                        }
+
+                        val amountSuffix = buildString {
+                            append(if (activeUnit == "serving") servingUnitLabel else activeUnit)
+                            if (activeUnit != "g" && effectiveGrams != null) {
+                                append(" • ")
+                                append(formatPortionGrams(effectiveGrams))
+                            }
+                        }
+                        OutlinedTextField(
+                            value = portionAmountInput,
+                            onValueChange = { portionAmountInput = it },
+                            label = { Text("Amount") },
+                            suffix = {
+                                Text(
+                                    text = amountSuffix,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val unitOptions = if (servingWeight != null) {
+                                listOf(
+                                    "g" to "g",
+                                    "oz" to "oz",
+                                    "serving" to servingUnitLabel
+                                )
+                            } else {
+                                listOf("serving" to servingUnitLabel)
+                            }
+                            unitOptions.forEach { (unitKey, chipLabel) ->
+                                FilterChip(
+                                    selected = activeUnit == unitKey,
+                                    onClick = {
+                                        if (unitKey != activeUnit) {
+                                            if (servingWeight != null && parsedAmount != null) {
+                                                val currentGrams = when (activeUnit) {
+                                                    "g" -> parsedAmount
+                                                    "oz" -> parsedAmount * GRAMS_PER_OZ
+                                                    else -> parsedAmount * servingWeight
+                                                }
+                                                val converted = when (unitKey) {
+                                                    "g" -> currentGrams
+                                                    "oz" -> currentGrams / GRAMS_PER_OZ
+                                                    else -> currentGrams / servingWeight
+                                                }
+                                                portionAmountInput = formatPortionInput(converted, unitKey)
+                                            }
+                                            portionUnit = unitKey
+                                        }
+                                    },
+                                    label = { Text(chipLabel) }
+                                )
+                            }
+                        }
+
+                        if (servingWeight == null) {
+                            Text(
+                                text = "Add a serving weight in Settings → Saved Meals Manager to switch between servings, g, and oz.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                if (parsedAmount != null && effectiveScale > 0.0) {
+                                    onLogSavedMeal(
+                                        selectedMeal,
+                                        effectiveScale,
+                                        if (activeUnit != "serving") effectiveGrams else null
+                                    )
+                                }
+                            },
+                            enabled = parsedAmount != null && effectiveScale > 0.0 && !isLogging,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isLogging) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(modifier = Modifier.size(8.dp))
+                                Text("Logging…")
+                            } else {
+                                Text("Log Meal • $scaledKcal kcal")
+                            }
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search saved meals…") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    val filteredMeals = remember(savedMeals, searchQuery) {
+                        val q = searchQuery.trim().lowercase(Locale.US)
+                        if (q.isEmpty()) {
+                            savedMeals
+                        } else {
+                            savedMeals.filter { meal ->
+                                meal.name.lowercase(Locale.US).contains(q) ||
+                                    (meal.servingLabel?.lowercase(Locale.US)?.contains(q) == true) ||
+                                    (meal.notes?.lowercase(Locale.US)?.contains(q) == true)
+                            }
+                        }
+                    }
+
+                    when {
+                        isLoadingSavedMeals && savedMeals.isEmpty() -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 24.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.size(12.dp))
+                                Text("Loading saved meals…", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        !savedMealsError.isNullOrBlank() && savedMeals.isEmpty() -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = savedMealsError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                OutlinedButton(onClick = onRetryLoadSavedMeals) {
+                                    Text("Retry")
+                                }
+                            }
+                        }
+                        filteredMeals.isEmpty() -> {
+                            Text(
+                                text = if (savedMeals.isEmpty()) {
+                                    "No saved meals yet. Ask Gemini to save a meal or import a MacroFactor export."
+                                } else {
+                                    "No saved meals match \"$searchQuery\"."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 16.dp)
+                            )
+                        }
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 360.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(filteredMeals, key = { it.id }) { meal ->
+                                    val servingWeight = meal.servingWeightGrams?.takeIf { it > 0.0 }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = !isLogging) {
+                                                selectedMealId = meal.id
+                                                portionUnit = "serving"
+                                                portionAmountInput = "1"
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = meal.name,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                val subtitleParts = buildList {
+                                                    meal.servingLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                                    servingWeight?.let { w ->
+                                                        val wStr = formatPortionGrams(w)
+                                                        if (meal.servingLabel?.contains(wStr.replace(" ", ""), ignoreCase = true) != true) {
+                                                            add(wStr)
+                                                        }
+                                                    }
+                                                }
+                                                if (subtitleParts.isNotEmpty()) {
+                                                    Text(
+                                                        text = subtitleParts.joinToString(" • "),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "${meal.calories.roundToInt()} kcal • ${meal.proteinGrams.roundToInt()}P • ${meal.carbsGrams.roundToInt()}C • ${meal.fatGrams.roundToInt()}F • ${meal.fiberGrams.roundToInt()}f",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            FilledTonalButton(
+                                                onClick = { onLogSavedMeal(meal, 1.0, null) },
+                                                enabled = !isLogging
+                                            ) {
+                                                Text("Log")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
+    }
+}
+
+@Composable
+private fun PortionMetricBadge(label: String, value: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

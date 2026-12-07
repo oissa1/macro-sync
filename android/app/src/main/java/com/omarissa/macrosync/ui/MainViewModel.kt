@@ -936,7 +936,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val safeMultiplier = if (useWeight) {
             (weightGrams!! / servingWeight!!).coerceAtLeast(0.01)
         } else {
-            multiplier.coerceAtLeast(0.1)
+            multiplier.coerceAtLeast(0.01)
         }
         val displayName = when {
             useWeight -> {
@@ -947,12 +947,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 "${meal.name} ($gramsLabel)"
             }
-            safeMultiplier == 1.0 -> meal.name
+            kotlin.math.abs(safeMultiplier - 1.0) < 0.005 -> meal.name
             else -> {
-                val multText = if (safeMultiplier % 1.0 == 0.0) {
-                    safeMultiplier.toInt().toString()
+                val roundedInt = kotlin.math.round(safeMultiplier)
+                val multText = if (kotlin.math.abs(safeMultiplier - roundedInt) < 0.005) {
+                    roundedInt.toInt().toString()
                 } else {
-                    safeMultiplier.toString()
+                    String.format(java.util.Locale.US, "%.2f", safeMultiplier)
+                        .trimEnd('0')
+                        .trimEnd('.')
                 }
                 "${meal.name} (${multText}x)"
             }

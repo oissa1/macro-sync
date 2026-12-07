@@ -331,9 +331,10 @@ fun MacroSyncSavedMealsScreenshotPreview() {
                         onRetryLoadSavedMeals = {},
                         onLogSavedMeal = { _, _, _ -> },
                         onLogCustomMeal = { _, _, _, _, _, _, _ -> },
-                        initialSelectedTab = 0,
-                        initialScaleByWeightMode = true,
-                        initialWeightGramsInput = "350"
+                        initialSelectedTab = 1,
+                        initialSelectedMealId = "preview-meal-2",
+                        initialPortionUnit = "g",
+                        initialPortionAmount = "350"
                     )
                 }
             }
