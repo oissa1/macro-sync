@@ -76,8 +76,9 @@ class SettingsStore(context: Context) {
 
     var syncIntervalMinutes: Int
         get() {
-            val saved = prefs.getInt(KEY_SYNC_INTERVAL_MINUTES, DEFAULT_SYNC_INTERVAL_MINUTES)
-            return if (allowFastSync && saved == FAST_SYNC_INTERVAL_MINUTES) {
+            if (!allowFastSync) return DEFAULT_SYNC_INTERVAL_MINUTES
+            val saved = prefs.getInt(KEY_SYNC_INTERVAL_MINUTES, FAST_SYNC_INTERVAL_MINUTES)
+            return if (saved == FAST_SYNC_INTERVAL_MINUTES) {
                 FAST_SYNC_INTERVAL_MINUTES
             } else {
                 DEFAULT_SYNC_INTERVAL_MINUTES
