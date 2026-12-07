@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -93,11 +94,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.PermissionController
@@ -1934,7 +1941,14 @@ internal fun QuickAddMealSheetContent(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedMealId by rememberSaveable { mutableStateOf(initialSelectedMealId) }
     var portionUnit by rememberSaveable { mutableStateOf(initialPortionUnit) }
-    var portionAmountInput by rememberSaveable { mutableStateOf(initialPortionAmount) }
+    var portionAmountField by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(
+            TextFieldValue(
+                text = initialPortionAmount,
+                selection = TextRange(0, initialPortionAmount.length)
+            )
+        )
+    }
 
     var customName by rememberSaveable { mutableStateOf("") }
     var customCalories by rememberSaveable { mutableStateOf("") }
@@ -2102,7 +2116,7 @@ internal fun QuickAddMealSheetContent(
                     val servingWeight = selectedMeal.servingWeightGrams?.takeIf { it > 0.0 }
                     val servingUnitLabel = extractServingUnitLabel(selectedMeal.servingLabel)
                     val activeUnit = if (servingWeight == null) "serving" else portionUnit
-                    val parsedAmount = portionAmountInput.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                    val parsedAmount = portionAmountField.text.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
                     val effectiveGrams = when {
                         parsedAmount == null || servingWeight == null -> null
                         activeUnit == "g" -> parsedAmount
@@ -2120,6 +2134,14 @@ internal fun QuickAddMealSheetContent(
                     val scaledC = (selectedMeal.carbsGrams * effectiveScale).roundToInt()
                     val scaledF = (selectedMeal.fatGrams * effectiveScale).roundToInt()
                     val scaledFiber = (selectedMeal.fiberGrams * effectiveScale).roundToInt()
+                    val amountFocusRequester = remember { FocusRequester() }
+                    val isInspectionMode = LocalInspectionMode.current
+
+                    LaunchedEffect(selectedMeal.id) {
+                        if (!isInspectionMode) {
+                            runCatching { amountFocusRequester.requestFocus() }
+                        }
+                    }
 
                     Column(
                         modifier = Modifier
@@ -2190,8 +2212,8 @@ internal fun QuickAddMealSheetContent(
                             }
                         }
                         OutlinedTextField(
-                            value = portionAmountInput,
-                            onValueChange = { portionAmountInput = it },
+                            value = portionAmountField,
+                            onValueChange = { portionAmountField = it },
                             label = { Text("Amount") },
                             suffix = {
                                 Text(
@@ -2200,9 +2222,25 @@ internal fun QuickAddMealSheetContent(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    if (parsedAmount != null && effectiveScale > 0.0 && !isLogging) {
+                                        onLogSavedMeal(
+                                            selectedMeal,
+                                            effectiveScale,
+                                            if (activeUnit != "serving") effectiveGrams else null
+                                        )
+                                    }
+                                }
+                            ),
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(amountFocusRequester)
                         )
 
                         Row(
@@ -2235,7 +2273,11 @@ internal fun QuickAddMealSheetContent(
                                                     "oz" -> currentGrams / GRAMS_PER_OZ
                                                     else -> currentGrams / servingWeight
                                                 }
-                                                portionAmountInput = formatPortionInput(converted, unitKey)
+                                                val formatted = formatPortionInput(converted, unitKey)
+                                                portionAmountField = TextFieldValue(
+                                                    text = formatted,
+                                                    selection = TextRange(0, formatted.length)
+                                                )
                                             }
                                             portionUnit = unitKey
                                         }
@@ -2369,7 +2411,10 @@ internal fun QuickAddMealSheetContent(
                                             .clickable(enabled = !isLogging) {
                                                 selectedMealId = meal.id
                                                 portionUnit = "serving"
-                                                portionAmountInput = "1"
+                                                portionAmountField = TextFieldValue(
+                                                    text = "1",
+                                                    selection = TextRange(0, 1)
+                                                )
                                             }
                                     ) {
                                         Row(
@@ -2414,12 +2459,11 @@ internal fun QuickAddMealSheetContent(
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
-                                            FilledTonalButton(
-                                                onClick = { onLogSavedMeal(meal, 1.0, null) },
-                                                enabled = !isLogging
-                                            ) {
-                                                Text("Log")
-                                            }
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                contentDescription = "Choose portion & log",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
                                     }
                                 }
