@@ -178,34 +178,82 @@ a:focus-visible {
 
 /* Hero */
 .hero {
-  padding: clamp(40px, 6.5vw, 76px) 0 clamp(40px, 5.5vw, 68px);
+  padding: clamp(32px, 5vw, 60px) 0 clamp(40px, 5.5vw, 68px);
   text-align: center;
+}
+
+.hero-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  align-items: center;
+  gap: clamp(32px, 5vw, 64px);
 }
 
 .hero h1 {
   margin: 0 auto;
-  max-width: 16ch;
-  font-size: clamp(2.5rem, 6.4vw, 4.6rem);
+  max-width: 14ch;
+  font-size: clamp(2.4rem, 5.2vw, 4.1rem);
   font-weight: 800;
-  line-height: 1.02;
+  line-height: 1.03;
   letter-spacing: -0.035em;
   color: var(--ink);
 }
 
 .hero-sub {
-  margin: 22px auto 0;
-  max-width: 52ch;
+  margin: 20px auto 0;
+  max-width: 48ch;
   font-size: var(--text-body);
   color: var(--ink-muted);
 }
 
 .hero-actions {
-  margin-top: 30px;
+  margin-top: 28px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 16px 24px;
+}
+
+.phone-frame {
+  max-width: 250px;
+  margin: 0 auto;
+  padding: 8px;
+  border-radius: 32px;
+  background-color: #0f172a;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  box-shadow: 0 28px 60px -20px rgba(6, 78, 70, 0.32), 0 12px 24px -12px rgba(15, 23, 42, 0.22);
+}
+
+.phone-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 24px;
+}
+
+@media (min-width: 860px) {
+  .hero {
+    text-align: left;
+  }
+
+  .hero-grid {
+    grid-template-columns: minmax(0, 1.15fr) minmax(240px, 290px);
+  }
+
+  .hero h1,
+  .hero-sub {
+    margin-left: 0;
+    margin-right: 0;
+  }
+
+  .hero-actions {
+    justify-content: flex-start;
+  }
+
+  .phone-frame {
+    max-width: 280px;
+  }
 }
 
 .btn-primary {
@@ -275,7 +323,7 @@ a:focus-visible {
 
 .hero-tip-link:hover,
 .hero-tip-link:focus-visible {
-  color: var(--teal);
+  color: var(--accent);
   border-bottom-color: currentColor;
 }
 
@@ -883,17 +931,24 @@ const LANDING_SCRIPT = `
 export function renderLandingPage(): Response {
   const body = `
 <section class="hero">
-  <div class="wrap">
-    <h1>Your MacroFactor data, live in your AI.</h1>
-    <p class="hero-sub">Bridge MacroFactor, Android Health Connect, and Gemini, Claude, or ChatGPT to check targets and log food by chat.</p>
-    <div class="hero-actions">
-      <a class="btn-primary" href="/MacroSync.apk">
-        ${DOWNLOAD_SVG}
-        <span>Download Android App (.apk)</span>
-      </a>
-      <a class="link-secondary" href="${GITHUB_URL}" target="_blank" rel="noopener noreferrer">View on GitHub</a>
+  <div class="wrap hero-grid">
+    <div class="hero-copy">
+      <h1>Your MacroFactor data, live in your AI.</h1>
+      <p class="hero-sub">Bridge MacroFactor, Android Health Connect, and Gemini, Claude, or ChatGPT to check targets and log food by chat.</p>
+      <div class="hero-actions">
+        <a class="btn-primary" href="/MacroSync.apk">
+          ${DOWNLOAD_SVG}
+          <span>Download Android App (.apk)</span>
+        </a>
+        <a class="link-secondary" href="${GITHUB_URL}" target="_blank" rel="noopener noreferrer">View on GitHub</a>
+      </div>
+      <p class="hero-meta"><a class="hero-tip-link" href="/support">&hearts; Support this project</a></p>
     </div>
-    <p class="hero-meta"><a class="hero-tip-link" href="/support">&hearts; Support this project</a></p>
+    <div class="hero-visual">
+      <div class="phone-frame">
+        <img src="/screenshot-home.png" alt="MacroSync Android app showing color-coded daily macro progress bars and food log" width="1082" height="2402" loading="eager" fetchpriority="high">
+      </div>
+    </div>
   </div>
 </section>
 
