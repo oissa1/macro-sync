@@ -6,6 +6,35 @@
 
 ---
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="25%">
+      <img src="docs/screenshots/home.png" alt="MacroSync Home screen showing daily macro progress, expenditure, weight, and food log" width="210" />
+      <br />
+      <sub><strong>Home &amp; Live Macros</strong></sub>
+    </td>
+    <td align="center" valign="top" width="25%">
+      <img src="docs/screenshots/saved-meals.png" alt="MacroSync Saved Meals sheet with gram-based portion weight scaling" width="210" />
+      <br />
+      <sub><strong>Saved Meals &amp; Weight Scaling</strong></sub>
+    </td>
+    <td align="center" valign="top" width="25%">
+      <img src="docs/screenshots/settings.png" alt="MacroSync Settings screen showing MCP URL, background sync, and Health Connect permissions" width="210" />
+      <br />
+      <sub><strong>Settings &amp; MCP Setup</strong></sub>
+    </td>
+    <td align="center" valign="top" width="25%">
+      <img src="docs/screenshots/gemini-mcp.png" alt="Logging 43g of almonds via MacroSync MCP inside Gemini with live post-meal macro budget" width="210" />
+      <br />
+      <sub><strong>AI Logging in Gemini (MCP)</strong></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Features
 
 - **Live Macros & Weight in AI Assistants (MCP):** Connect any MCP-compatible client (e.g., Gemini Custom Apps, Claude, etc.) to query your daily calories, protein, carbs, fat, fiber, micronutrients, targets, and weight trend.
@@ -41,7 +70,7 @@ AI Assistant / MCP Client (e.g. Gemini)
 
 ## Quick Install (Hosted)
 
-1. **Install the Android App:** Download the APK directly from **[https://macros.omarissa.dev](https://macros.omarissa.dev)** (or `https://macros.omarissa.dev/MacroSync.apk`). *(If a work-profile MDM blocks unknown-sources APK installs, install via `adb install -r MacroSync.apk`.)*
+1. **Install the Android App:** Download `MacroSync.apk` directly from **[macros.omarissa.dev](https://macros.omarissa.dev)** or **[GitHub Releases](https://github.com/oissa1/macro-sync/releases/latest)** (`https://macros.omarissa.dev/MacroSync.apk` always redirects to the latest signed release). You can also add `https://github.com/oissa1/macro-sync` in **[Obtainium](https://github.com/ImranR98/Obtainium)** for automatic updates. *(If a work-profile MDM blocks unknown-sources APK installs, install via `adb install -r MacroSync.apk`.)*
 2. **Sign In & Grant Permissions:** Open **MacroSync**, tap **Sign in with Google**, and grant **Health Connect** read & write permissions for Nutrition and Weight.
 3. **Enable Health Connect in MacroFactor:** In MacroFactor, go to **More → Integrations → Health Connect** and enable Read & Write for Nutrition and Weight.
 4. **Connect Your AI Assistant (MCP):** Copy your MCP URL (`https://macros.omarissa.dev/mcp`) from MacroSync Settings and add it to your MCP client, then sign in with the same Google account.

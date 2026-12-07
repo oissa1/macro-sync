@@ -46,6 +46,15 @@ const handler: ExportedHandler<Env> = {
       if (path === "/privacy" && request.method === "GET") {
         return renderPrivacyPage();
       }
+      if (path === "/MacroSync.apk" && (request.method === "GET" || request.method === "HEAD")) {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: "https://github.com/oissa1/macro-sync/releases/latest/download/MacroSync.apk",
+            "Cache-Control": "no-store",
+          },
+        });
+      }
 
       // Health check
       if (path === "/health" && request.method === "GET") {

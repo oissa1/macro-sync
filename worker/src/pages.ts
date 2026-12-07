@@ -887,7 +887,7 @@ export function renderLandingPage(): Response {
     <h1>Your MacroFactor data, live in your AI.</h1>
     <p class="hero-sub">Bridge MacroFactor, Android Health Connect, and Gemini, Claude, or ChatGPT to check targets and log food by chat.</p>
     <div class="hero-actions">
-      <a class="btn-primary" href="/MacroSync.apk" download="MacroSync.apk">
+      <a class="btn-primary" href="/MacroSync.apk">
         ${DOWNLOAD_SVG}
         <span>Download Android App (.apk)</span>
       </a>

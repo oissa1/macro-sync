@@ -3810,7 +3810,7 @@ describe("Public Web Pages (Landing, Support, Privacy)", () => {
     const html = await res.text();
     expect(html).toContain("/favicon.png");
     expect(html).toContain("/icon-192.png");
-    expect(html).toContain('href="/MacroSync.apk" download="MacroSync.apk"');
+    expect(html).toContain('href="/MacroSync.apk"');
     expect(html).toContain("Download Android App (.apk)");
     expect(html).toContain("https://github.com/oissa1/macro-sync");
     expect(html).toContain("https://macros.omarissa.dev/mcp");
@@ -3861,6 +3861,21 @@ describe("Public Web Pages (Landing, Support, Privacy)", () => {
     expect(res.status).toBe(302);
     expect(res.headers.get("Location")).toBe("https://ko-fi.com/macrosync");
     expect(res.headers.get("Cache-Control")).toBe("no-store");
+  });
+
+  it("redirects GET and HEAD /MacroSync.apk (302) to the latest GitHub Releases APK", async () => {
+    const env = createTestEnv();
+    const expectedUrl = "https://github.com/oissa1/macro-sync/releases/latest/download/MacroSync.apk";
+
+    const getRes = await invoke(env, "/MacroSync.apk", { method: "GET" });
+    expect(getRes.status).toBe(302);
+    expect(getRes.headers.get("Location")).toBe(expectedUrl);
+    expect(getRes.headers.get("Cache-Control")).toBe("no-store");
+
+    const headRes = await invoke(env, "/MacroSync.apk", { method: "HEAD" });
+    expect(headRes.status).toBe(302);
+    expect(headRes.headers.get("Location")).toBe(expectedUrl);
+    expect(headRes.headers.get("Cache-Control")).toBe("no-store");
   });
 
   it("renders GET /privacy with all Google OAuth verification disclosures", async () => {

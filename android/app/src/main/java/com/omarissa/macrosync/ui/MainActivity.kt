@@ -457,7 +457,7 @@ private fun MacroSyncScreen(
 }
 
 @Composable
-private fun HomeContent(
+internal fun HomeContent(
     modifier: Modifier,
     state: MainUiState,
     onSignInClick: () -> Unit,
@@ -652,7 +652,7 @@ private fun SyncQueueStatusBanner(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SettingsContent(
+internal fun SettingsContent(
     modifier: Modifier,
     state: MainUiState,
     onSignInClick: () -> Unit,
@@ -1865,11 +1865,46 @@ private fun QuickAddMealBottomSheet(
     onLogCustomMeal: (name: String, calories: Double, protein: Double, carbs: Double, fat: Double, fiber: Double, weightGrams: Double?) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!isLogging) onDismiss() },
+        sheetState = sheetState
+    ) {
+        QuickAddMealSheetContent(
+            savedMeals = savedMeals,
+            selectedDayOffset = selectedDayOffset,
+            selectedDateLabel = selectedDateLabel,
+            isLoadingSavedMeals = isLoadingSavedMeals,
+            savedMealsError = savedMealsError,
+            isLogging = isLogging,
+            onRetryLoadSavedMeals = onRetryLoadSavedMeals,
+            onLogSavedMeal = onLogSavedMeal,
+            onLogCustomMeal = onLogCustomMeal
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun QuickAddMealSheetContent(
+    savedMeals: List<SavedMealDto>,
+    selectedDayOffset: Int,
+    selectedDateLabel: String,
+    isLoadingSavedMeals: Boolean,
+    savedMealsError: String?,
+    isLogging: Boolean,
+    onRetryLoadSavedMeals: () -> Unit,
+    onLogSavedMeal: (SavedMealDto, Double, Double?) -> Unit,
+    onLogCustomMeal: (name: String, calories: Double, protein: Double, carbs: Double, fat: Double, fiber: Double, weightGrams: Double?) -> Unit,
+    initialSelectedTab: Int = 0,
+    initialScaleByWeightMode: Boolean = false,
+    initialWeightGramsInput: String = ""
+) {
+    var selectedTab by rememberSaveable { mutableIntStateOf(initialSelectedTab) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedMultiplier by rememberSaveable { mutableDoubleStateOf(1.0) }
-    var scaleByWeightMode by rememberSaveable { mutableStateOf(false) }
-    var weightGramsInput by rememberSaveable { mutableStateOf("") }
+    var scaleByWeightMode by rememberSaveable { mutableStateOf(initialScaleByWeightMode) }
+    var weightGramsInput by rememberSaveable { mutableStateOf(initialWeightGramsInput) }
 
     var customName by rememberSaveable { mutableStateOf("") }
     var customCalories by rememberSaveable { mutableStateOf("") }
@@ -1879,17 +1914,13 @@ private fun QuickAddMealBottomSheet(
     var customFat by rememberSaveable { mutableStateOf("") }
     var customFiber by rememberSaveable { mutableStateOf("") }
 
-    ModalBottomSheet(
-        onDismissRequest = { if (!isLogging) onDismiss() },
-        sheetState = sheetState
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
             Text(
                 text = if (selectedDayOffset < 0) "Log Meal — $selectedDateLabel" else "Log Meal",
                 style = MaterialTheme.typography.titleLarge,
@@ -2245,7 +2276,6 @@ private fun QuickAddMealBottomSheet(
                     }
                 }
             }
-        }
     }
 }
 
