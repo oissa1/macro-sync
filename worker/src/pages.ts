@@ -268,7 +268,23 @@ a:focus-visible {
   margin: 18px auto 0;
   font-size: var(--text-sm);
   color: var(--ink-muted);
-  font-variant-numeric: tabular-nums;
+}
+
+.hero-tip-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-muted);
+  font-weight: 600;
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+  transition: color 0.16s ease, border-color 0.16s ease;
+}
+
+.hero-tip-link:hover,
+.hero-tip-link:focus-visible {
+  color: var(--teal);
+  border-bottom-color: currentColor;
 }
 
 /* Sections */
@@ -711,20 +727,13 @@ a:focus-visible {
 `;
 
 function renderHeader(activePath: "/" | "/support" | "/privacy"): string {
-  const navItems =
-    activePath === "/"
-      ? [
-          { href: "#setup", label: "Setup", current: false },
-          { href: "#faq", label: "FAQ", current: false },
-          { href: "/support", label: "Support", current: false },
-          { href: GITHUB_URL, label: "GitHub", current: false, external: true },
-        ]
-      : [
-          { href: "/", label: "Home", current: false },
-          { href: "/support", label: "Support", current: activePath === "/support" },
-          { href: "/privacy", label: "Privacy", current: activePath === "/privacy" },
-          { href: GITHUB_URL, label: "GitHub", current: false, external: true },
-        ];
+  const prefix = activePath === "/" ? "" : "/";
+  const navItems = [
+    { href: `${prefix}#setup`, label: "Setup", current: false },
+    { href: `${prefix}#faq`, label: "FAQ", current: false },
+    { href: "/support", label: "Tip Jar", current: activePath === "/support" },
+    { href: GITHUB_URL, label: "GitHub", current: false, external: true },
+  ];
 
   const linksHtml = navItems
     .map((item) => {
@@ -758,7 +767,7 @@ function renderFooter(): string {
     <div class="footer-row">
       <ul class="footer-links">
         <li><a href="${GITHUB_URL}" target="_blank" rel="noopener noreferrer">GitHub</a></li>
-        <li><a href="/support">Support</a></li>
+        <li><a href="/support">Tip Jar</a></li>
         <li><a href="/privacy">Privacy Policy</a></li>
       </ul>
       <span class="footer-copy">Open source under the MIT License</span>
@@ -893,7 +902,7 @@ export function renderLandingPage(): Response {
       </a>
       <a class="link-secondary" href="${GITHUB_URL}" target="_blank" rel="noopener noreferrer">View on GitHub</a>
     </div>
-    <p class="hero-meta">Android 14+ &middot; ~3.3 MB &middot; Upgrades cleanly in place over existing installs</p>
+    <p class="hero-meta"><a class="hero-tip-link" href="/support">&hearts; Support this project</a></p>
   </div>
 </section>
 
