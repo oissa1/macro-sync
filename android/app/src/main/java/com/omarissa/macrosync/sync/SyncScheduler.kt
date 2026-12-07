@@ -7,6 +7,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.omarissa.macrosync.data.SettingsStore
 import java.util.concurrent.TimeUnit
 
 object SyncScheduler {
@@ -15,13 +16,15 @@ object SyncScheduler {
 
     fun schedulePeriodicSync(
         context: Context,
+        intervalMinutes: Int = SettingsStore.DEFAULT_SYNC_INTERVAL_MINUTES,
         policy: ExistingPeriodicWorkPolicy = ExistingPeriodicWorkPolicy.KEEP
     ) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
-        val request = PeriodicWorkRequestBuilder<HealthConnectSyncWorker>(15, TimeUnit.MINUTES)
+        val clampedMinutes = intervalMinutes.coerceAtLeast(15).toLong()
+        val request = PeriodicWorkRequestBuilder<HealthConnectSyncWorker>(clampedMinutes, TimeUnit.MINUTES)
             .setConstraints(constraints)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
             .build()
@@ -35,6 +38,7 @@ object SyncScheduler {
 
     fun schedule(
         context: Context,
+        intervalMinutes: Int = SettingsStore.DEFAULT_SYNC_INTERVAL_MINUTES,
         replaceExisting: Boolean = false
     ) {
         val policy = if (replaceExisting) {
@@ -42,7 +46,7 @@ object SyncScheduler {
         } else {
             ExistingPeriodicWorkPolicy.KEEP
         }
-        schedulePeriodicSync(context, policy)
+        schedulePeriodicSync(context, intervalMinutes, policy)
     }
 
     fun cancel(context: Context) {

@@ -254,6 +254,7 @@ data class StatusSummary(
     val syncQueue: SyncQueueSummary = SyncQueueSummary(),
     val lastSyncAt: String? = null,
     val lastImportAt: String? = null,
+    val allowFastSync: Boolean = false,
     val user: MobileAuthUser? = null
 )
 
@@ -511,6 +512,7 @@ object FlexibleParsers {
             lastSyncAt = root.firstString("lastSyncAt", "last_sync_at", "syncedAt")
                 ?: (root["lastSync"] as? JsonObject)?.firstString("syncedAt", "synced_at", "lastSyncAt"),
             lastImportAt = root.firstString("lastImportAt", "last_import_at"),
+            allowFastSync = root["allowFastSync"]?.jsonPrimitive?.booleanOrNull ?: false,
             user = user
         )
     }

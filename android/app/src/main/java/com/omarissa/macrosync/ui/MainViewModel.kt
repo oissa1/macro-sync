@@ -39,6 +39,8 @@ data class MainUiState(
     val isSignedIn: Boolean = false,
     val isSigningIn: Boolean = false,
     val backgroundSyncEnabled: Boolean = true,
+    val allowFastSync: Boolean = false,
+    val syncIntervalMinutes: Int = SettingsStore.DEFAULT_SYNC_INTERVAL_MINUTES,
     val availability: HealthConnectAvailability = HealthConnectAvailability.AVAILABLE,
     val permissions: PermissionSummary = PermissionSummary(emptySet(), HealthConnectHelper.ALL_PERMISSIONS),
     val status: StatusSummary? = null,
@@ -92,6 +94,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             userName = settingsStore.userName,
             isSignedIn = settingsStore.isSignedIn(),
             backgroundSyncEnabled = settingsStore.backgroundSyncEnabled,
+            allowFastSync = settingsStore.allowFastSync,
+            syncIntervalMinutes = settingsStore.syncIntervalMinutes,
             availability = healthConnect.getAvailability(),
             lastSyncAt = settingsStore.lastSyncAt,
             lastSyncStatus = settingsStore.lastSyncStatus,
@@ -157,6 +161,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     serverUrlError = null,
                     isSignedIn = false,
                     isSigningIn = false,
+                    allowFastSync = false,
+                    syncIntervalMinutes = SettingsStore.DEFAULT_SYNC_INTERVAL_MINUTES,
                     userEmail = null,
                     userName = null,
                     status = null,
@@ -298,6 +304,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             isSigningIn = false,
                             isSignedIn = signedIn,
+                            allowFastSync = settingsStore.allowFastSync,
+                            syncIntervalMinutes = settingsStore.syncIntervalMinutes,
                             userEmail = settingsStore.userEmail,
                             userName = settingsStore.userName,
                             statusError = null,
@@ -305,7 +313,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     if (signedIn && settingsStore.backgroundSyncEnabled) {
-                        SyncScheduler.schedule(getApplication(), replaceExisting = true)
+                        SyncScheduler.schedule(
+                            getApplication(),
+                            settingsStore.syncIntervalMinutes,
+                            replaceExisting = true
+                        )
                     }
                     if (signedIn) {
                         refreshStatus()
@@ -347,6 +359,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 isSignedIn = false,
                 isSigningIn = false,
+                allowFastSync = false,
+                syncIntervalMinutes = SettingsStore.DEFAULT_SYNC_INTERVAL_MINUTES,
                 userEmail = null,
                 userName = null,
                 status = null,
@@ -371,9 +385,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsStore.backgroundSyncEnabled = enabled
         _uiState.update { it.copy(backgroundSyncEnabled = enabled) }
         if (enabled && settingsStore.isSignedIn()) {
-            SyncScheduler.schedule(getApplication(), replaceExisting = true)
+            SyncScheduler.schedule(
+                getApplication(),
+                settingsStore.syncIntervalMinutes,
+                replaceExisting = true
+            )
         } else {
             SyncScheduler.cancel(getApplication())
+        }
+    }
+
+    fun setSyncIntervalMinutes(minutes: Int) {
+        val normalized = if (settingsStore.allowFastSync && minutes == SettingsStore.FAST_SYNC_INTERVAL_MINUTES) {
+            SettingsStore.FAST_SYNC_INTERVAL_MINUTES
+        } else {
+            SettingsStore.DEFAULT_SYNC_INTERVAL_MINUTES
+        }
+        settingsStore.syncIntervalMinutes = normalized
+        _uiState.update { it.copy(syncIntervalMinutes = normalized) }
+        if (settingsStore.backgroundSyncEnabled && settingsStore.isSignedIn()) {
+            SyncScheduler.schedule(getApplication(), normalized, replaceExisting = true)
         }
     }
 
@@ -612,9 +643,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         settingsStore.userName = user.name
                     }
                 }
+                val previousAllowFastSync = settingsStore.allowFastSync
+                val previousIntervalMinutes = settingsStore.syncIntervalMinutes
+                settingsStore.allowFastSync = summary.allowFastSync
+                val currentIntervalMinutes = settingsStore.syncIntervalMinutes
+                if (settingsStore.isSignedIn() && settingsStore.backgroundSyncEnabled &&
+                    (previousAllowFastSync != summary.allowFastSync || previousIntervalMinutes != currentIntervalMinutes)
+                ) {
+                    SyncScheduler.schedule(getApplication(), currentIntervalMinutes, replaceExisting = true)
+                }
                 _uiState.update {
                     it.copy(
                         status = summary,
+                        allowFastSync = summary.allowFastSync,
+                        syncIntervalMinutes = currentIntervalMinutes,
                         userEmail = settingsStore.userEmail,
                         userName = settingsStore.userName,
                         isRefreshingStatus = false,

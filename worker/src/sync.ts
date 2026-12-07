@@ -8,7 +8,7 @@ import {
   parseTargetOverridesJson,
   TARGET_OVERRIDES_META_KEY,
 } from "./db";
-import { isEmailAllowed } from "./google_auth";
+import { isEmailAllowed, isFastSyncEmail } from "./google_auth";
 import { BodyTooLargeError, corsPreflight, jsonResponse, readTextWithLimit } from "./http";
 import { logInfo, logWarn } from "./log";
 import {
@@ -887,6 +887,8 @@ export async function handleApiStatus(request: Request, env: Env): Promise<Respo
     syncQueue,
     latestExpenditureKcal: expenditureKcal,
     latestTrendWeightKg: latestExp?.trend_weight_kg ?? null,
+    allowFastSync: isFastSyncEmail(email, env.FAST_SYNC_EMAILS),
+    defaultSyncIntervalMinutes: 60,
   });
 }
 

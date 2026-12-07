@@ -3758,4 +3758,42 @@ describe("MCP delete_food & edit_food Tools + Sync Ack", () => {
     expect(mealsJson.meals[0]?.fiberGrams).toBe(0.6);
     expect(mealsJson.meals[0]?.source).toBe("macrofactor_recipe");
   });
+
+  it("exposes defaultSyncIntervalMinutes=60 and gates allowFastSync on FAST_SYNC_EMAILS", async () => {
+    const env = createTestEnv({ FAST_SYNC_EMAILS: "VIP@Example.com, partner@example.com" });
+    const { deviceToken: normalToken } = await signInMobileUser(env, {
+      sub: "sub-normal",
+      email: "regular@example.com",
+      name: "Regular User",
+    });
+    const { deviceToken: vipToken } = await signInMobileUser(env, {
+      sub: "sub-vip",
+      email: "vip@example.com",
+      name: "VIP User",
+    });
+
+    const normalRes = await invoke(env, "/api/status", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${normalToken}` },
+    });
+    expect(normalRes.status).toBe(200);
+    const normalJson = (await normalRes.json()) as {
+      allowFastSync: boolean;
+      defaultSyncIntervalMinutes: number;
+    };
+    expect(normalJson.allowFastSync).toBe(false);
+    expect(normalJson.defaultSyncIntervalMinutes).toBe(60);
+
+    const vipRes = await invoke(env, "/api/status", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${vipToken}` },
+    });
+    expect(vipRes.status).toBe(200);
+    const vipJson = (await vipRes.json()) as {
+      allowFastSync: boolean;
+      defaultSyncIntervalMinutes: number;
+    };
+    expect(vipJson.allowFastSync).toBe(true);
+    expect(vipJson.defaultSyncIntervalMinutes).toBe(60);
+  });
 });

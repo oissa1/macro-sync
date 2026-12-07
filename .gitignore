@@ -21,6 +21,8 @@ android/build/
 .idea/
 *.keystore
 *.jks
+keystore.properties
+android/keystore.properties
 
 # OS
 .DS_Store

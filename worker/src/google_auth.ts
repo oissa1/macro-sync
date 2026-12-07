@@ -113,18 +113,29 @@ export function validateOAuthNext(nextUrl: string | null | undefined): string | 
   return `${parsed.pathname}${parsed.search}`;
 }
 
-export function isEmailAllowed(email: string, allowedEmailsRaw?: string): boolean {
-  if (!allowedEmailsRaw || !allowedEmailsRaw.trim()) {
-    return true;
-  }
-  const allowlist = allowedEmailsRaw
+function parseEmailList(raw?: string): string[] {
+  if (!raw || !raw.trim()) return [];
+  return raw
     .split(",")
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
+}
+
+export function isEmailAllowed(email: string, allowedEmailsRaw?: string): boolean {
+  const allowlist = parseEmailList(allowedEmailsRaw);
   if (allowlist.length === 0) {
     return true;
   }
   return allowlist.includes(email.trim().toLowerCase());
+}
+
+/** Returns true only when the email is explicitly listed in FAST_SYNC_EMAILS. */
+export function isFastSyncEmail(email: string, fastSyncEmailsRaw?: string): boolean {
+  const list = parseEmailList(fastSyncEmailsRaw);
+  if (list.length === 0) {
+    return false;
+  }
+  return list.includes(email.trim().toLowerCase());
 }
 
 export async function getWebSession(

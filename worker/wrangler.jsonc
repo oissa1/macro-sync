@@ -37,5 +37,6 @@
   // - GOOGLE_CLIENT_SECRET : Google OAuth 2.0 Web Client Secret
   // Optional runtime variable/secret:
   // - ALLOWED_EMAILS       : Comma-separated allowlist of verified Google emails (if unset/blank, any verified Google email is allowed)
+  // - FAST_SYNC_EMAILS     : Optional comma-separated emails allowed to use 15-minute background sync (others default to 60 min)
   // - MCP_PUBLIC_URL       : Public base URL (e.g. https://macros.omarissa.dev)
 }

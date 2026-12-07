@@ -298,6 +298,7 @@ private fun MacroSyncScreen(
                     permissionLauncher.launch(HealthConnectHelper.ALL_PERMISSIONS)
                 },
                 onToggleBackgroundSync = viewModel::setBackgroundSyncEnabled,
+                onSelectSyncInterval = viewModel::setSyncIntervalMinutes,
                 onPickExport = {
                     filePickerLauncher.launch(
                         arrayOf(
@@ -636,6 +637,7 @@ private fun SettingsContent(
     onSaveUrl: () -> Unit,
     onGrantPermissions: () -> Unit,
     onToggleBackgroundSync: (Boolean) -> Unit,
+    onSelectSyncInterval: (Int) -> Unit,
     onPickExport: () -> Unit,
     onCopyMcpUrl: (String) -> Unit,
     onOpenTargets: () -> Unit,
@@ -752,17 +754,39 @@ private fun SettingsContent(
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 SettingsRow(
                     title = "Background Sync",
-                    subtitle = if (state.backgroundSyncEnabled) {
-                        "Auto-sync every 15 min"
-                    } else {
-                        "Manual or on app open only"
+                    subtitle = when {
+                        !state.backgroundSyncEnabled -> "Manual or on app open only"
+                        state.syncIntervalMinutes == SettingsStore.FAST_SYNC_INTERVAL_MINUTES ->
+                            "Auto-sync every 15 min"
+                        else -> "Auto-sync every 1 hour"
                     },
                     onClick = { onToggleBackgroundSync(!state.backgroundSyncEnabled) },
                     trailing = {
-                        Switch(
-                            checked = state.backgroundSyncEnabled,
-                            onCheckedChange = onToggleBackgroundSync
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (state.backgroundSyncEnabled && state.allowFastSync) {
+                                val isFast =
+                                    state.syncIntervalMinutes == SettingsStore.FAST_SYNC_INTERVAL_MINUTES
+                                FilterChip(
+                                    selected = isFast,
+                                    onClick = {
+                                        onSelectSyncInterval(
+                                            if (isFast) SettingsStore.DEFAULT_SYNC_INTERVAL_MINUTES
+                                            else SettingsStore.FAST_SYNC_INTERVAL_MINUTES
+                                        )
+                                    },
+                                    label = {
+                                        Text(if (isFast) "15m" else "1h")
+                                    }
+                                )
+                            }
+                            Switch(
+                                checked = state.backgroundSyncEnabled,
+                                onCheckedChange = onToggleBackgroundSync
+                            )
+                        }
                     }
                 )
             }

@@ -10,7 +10,11 @@ class MacroSyncApplication : Application() {
         super.onCreate()
         val settings = SettingsStore(this)
         if (settings.isConfigured() && settings.backgroundSyncEnabled) {
-            SyncScheduler.schedulePeriodicSync(this, ExistingPeriodicWorkPolicy.KEEP)
+            SyncScheduler.schedulePeriodicSync(
+                this,
+                settings.syncIntervalMinutes,
+                ExistingPeriodicWorkPolicy.KEEP
+            )
         }
     }
 }

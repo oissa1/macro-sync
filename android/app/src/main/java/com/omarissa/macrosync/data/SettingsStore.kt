@@ -68,6 +68,30 @@ class SettingsStore(context: Context) {
             prefs.edit().putBoolean(KEY_BG_SYNC_ENABLED, value).apply()
         }
 
+    var allowFastSync: Boolean
+        get() = prefs.getBoolean(KEY_ALLOW_FAST_SYNC, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_ALLOW_FAST_SYNC, value).apply()
+        }
+
+    var syncIntervalMinutes: Int
+        get() {
+            val saved = prefs.getInt(KEY_SYNC_INTERVAL_MINUTES, DEFAULT_SYNC_INTERVAL_MINUTES)
+            return if (allowFastSync && saved == FAST_SYNC_INTERVAL_MINUTES) {
+                FAST_SYNC_INTERVAL_MINUTES
+            } else {
+                DEFAULT_SYNC_INTERVAL_MINUTES
+            }
+        }
+        set(value) {
+            val normalized = if (allowFastSync && value == FAST_SYNC_INTERVAL_MINUTES) {
+                FAST_SYNC_INTERVAL_MINUTES
+            } else {
+                DEFAULT_SYNC_INTERVAL_MINUTES
+            }
+            prefs.edit().putInt(KEY_SYNC_INTERVAL_MINUTES, normalized).apply()
+        }
+
     var lastSyncAt: String?
         get() = prefs.getString(KEY_LAST_SYNC_AT, null)
         set(value) {
@@ -117,6 +141,8 @@ class SettingsStore(context: Context) {
             .remove(KEY_USER_EMAIL)
             .remove(KEY_USER_NAME)
             .remove(KEY_PENDING_PKCE_VERIFIER)
+            .remove(KEY_ALLOW_FAST_SYNC)
+            .remove(KEY_SYNC_INTERVAL_MINUTES)
             .apply()
     }
 
@@ -138,6 +164,8 @@ class SettingsStore(context: Context) {
 
     companion object {
         const val DEFAULT_SERVER_URL = "https://macros.omarissa.dev"
+        const val DEFAULT_SYNC_INTERVAL_MINUTES = 60
+        const val FAST_SYNC_INTERVAL_MINUTES = 15
 
         private const val PREFS_NAME = "macro_sync_secure_prefs"
         private const val KEY_SERVER_URL = "server_url"
@@ -146,6 +174,8 @@ class SettingsStore(context: Context) {
         private const val KEY_USER_NAME = "user_name"
         private const val KEY_PENDING_PKCE_VERIFIER = "pending_pkce_verifier"
         private const val KEY_BG_SYNC_ENABLED = "background_sync_enabled"
+        private const val KEY_ALLOW_FAST_SYNC = "allow_fast_sync"
+        private const val KEY_SYNC_INTERVAL_MINUTES = "sync_interval_minutes"
         private const val KEY_LAST_SYNC_AT = "last_sync_at"
         private const val KEY_LAST_SYNC_STATUS = "last_sync_status"
         private const val KEY_LAST_SYNC_ERROR = "last_sync_error"

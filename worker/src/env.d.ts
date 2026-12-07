@@ -6,5 +6,6 @@ interface Env {
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
   ALLOWED_EMAILS?: string;
+  FAST_SYNC_EMAILS?: string;
   MCP_PUBLIC_URL?: string;
 }
