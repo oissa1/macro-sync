@@ -123,9 +123,9 @@ or the corresponding environment variables: `MACROSYNC_KEYSTORE_FILE`, `MACROSYN
 
 ## Support / Tip Jar
 
-MacroSync is free and open source under the MIT License. If it saves you time or improves your workflow, consider leaving a tip:
+MacroSync is free and open source under the MIT License. If it saves you time or improves your workflow, you can support the project here:
 
-- **Tip Jar:** *Coming soon (link placeholder)*
+- **Support MacroSync:** [https://macros.omarissa.dev/support](https://macros.omarissa.dev/support)
 
 ---
 

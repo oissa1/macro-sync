@@ -3797,3 +3797,85 @@ describe("MCP delete_food & edit_food Tools + Sync Ack", () => {
     expect(vipJson.defaultSyncIntervalMinutes).toBe(60);
   });
 });
+
+describe("Public Web Pages (Landing, Support, Privacy)", () => {
+  it("renders GET / with APK download, MCP copy bar, setup tabs, 4-node flow, FAQ, and disclaimer", async () => {
+    const env = createTestEnv();
+    const res = await invoke(env, "/", { method: "GET" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("text/html");
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+
+    const html = await res.text();
+    expect(html).toContain("/favicon.png");
+    expect(html).toContain("/icon-192.png");
+    expect(html).toContain('href="/MacroSync.apk" download="MacroSync.apk"');
+    expect(html).toContain("Download Android App (.apk)");
+    expect(html).toContain("https://github.com/oissa1/macro-sync");
+    expect(html).toContain("https://macros.omarissa.dev/mcp");
+    expect(html).toContain("copy-mcp-btn");
+    expect(html).toContain("Gemini");
+    expect(html).toContain("Claude");
+    expect(html).toContain("ChatGPT");
+    expect(html).toContain("MacroFactor");
+    expect(html).toContain("Health Connect");
+    expect(html).toContain("one source per day");
+    expect(html).toContain(".xlsx");
+    expect(html).toContain('href="/support"');
+    expect(html).toContain('href="/privacy"');
+    expect(html).toContain("Stronger By Science Technologies LLC");
+  });
+
+  it("renders GET /support without SUPPORT_URL (and ignores non-https values) with GitHub CTA and coming-soon note", async () => {
+    const envUnset = createTestEnv();
+    const resUnset = await invoke(envUnset, "/support", { method: "GET" });
+    expect(resUnset.status).toBe(200);
+    expect(resUnset.headers.get("Content-Type")).toContain("text/html");
+    const htmlUnset = await resUnset.text();
+    expect(htmlUnset).toContain("Support MacroSync");
+    expect(htmlUnset).toContain("MIT License");
+    expect(htmlUnset).toContain("Star on GitHub");
+    expect(htmlUnset).toContain("coming soon");
+    expect(htmlUnset).not.toContain("Leave a Tip / Support MacroSync");
+
+    const envInvalid = createTestEnv({ SUPPORT_URL: "javascript:alert(1)" });
+    const resInvalid = await invoke(envInvalid, "/support", { method: "GET" });
+    expect(resInvalid.status).toBe(200);
+    const htmlInvalid = await resInvalid.text();
+    expect(htmlInvalid).not.toContain("javascript:alert(1)");
+    expect(htmlInvalid).not.toContain("Leave a Tip / Support MacroSync");
+    expect(htmlInvalid).toContain("coming soon");
+
+    const envHttp = createTestEnv({ SUPPORT_URL: "http://example.com/tip" });
+    const resHttp = await invoke(envHttp, "/support", { method: "GET" });
+    expect(resHttp.status).toBe(200);
+    const htmlHttp = await resHttp.text();
+    expect(htmlHttp).not.toContain("http://example.com/tip");
+    expect(htmlHttp).toContain("coming soon");
+  });
+
+  it("renders GET /support with a prominent tip CTA when SUPPORT_URL is a valid https:// URL", async () => {
+    const env = createTestEnv({ SUPPORT_URL: "https://ko-fi.com/macrosync" });
+    const res = await invoke(env, "/support", { method: "GET" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("text/html");
+    const html = await res.text();
+    expect(html).toContain("Leave a Tip / Support MacroSync");
+    expect(html).toContain('href="https://ko-fi.com/macrosync"');
+    expect(html).toContain("Star on GitHub");
+    expect(html).not.toContain("coming soon");
+  });
+
+  it("renders GET /privacy with all Google OAuth verification disclosures", async () => {
+    const env = createTestEnv();
+    const res = await invoke(env, "/privacy", { method: "GET" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("text/html");
+    const html = await res.text();
+    expect(html).toContain("MacroSync Privacy Policy");
+    expect(html).toContain("Google subject ID, email address, and display name");
+    expect(html).toContain("Cloudflare D1");
+    expect(html).toContain("never sold or shared with third parties");
+    expect(html).toContain("revoke access or sign out at any time");
+  });
+});

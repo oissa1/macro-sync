@@ -8,4 +8,5 @@ interface Env {
   ALLOWED_EMAILS?: string;
   FAST_SYNC_EMAILS?: string;
   MCP_PUBLIC_URL?: string;
+  SUPPORT_URL?: string;
 }

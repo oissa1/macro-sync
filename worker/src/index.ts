@@ -17,6 +17,7 @@ import {
   handleRevokeToken,
   handleTokenEndpoint,
 } from "./oauth";
+import { renderLandingPage, renderPrivacyPage, renderSupportPage } from "./pages";
 import {
   handleApiStatus,
   handleDeleteSavedMeal,
@@ -28,37 +29,21 @@ import {
   handleUpsertSavedMeal,
 } from "./sync";
 
-function htmlPage(title: string, body: string): Response {
-  return new Response(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><link rel="icon" type="image/png" href="/favicon.png"><link rel="apple-touch-icon" href="/icon-192.png"><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:680px;margin:48px auto;padding:0 20px;line-height:1.6;color:#111827;background:#fff}.brand{display:flex;align-items:center;gap:14px;margin-bottom:16px}.brand img{width:44px;height:44px;border-radius:10px}h1{font-size:1.6rem;margin:0}code{background:#f3f4f6;padding:2px 6px;border-radius:4px;word-break:break-all}a{color:#0d9488}.card{margin:24px 0;padding:20px;border:1px solid #e5e7eb;border-radius:14px;background:#f9fafb}.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:12px 20px;border-radius:10px;background:#0d9488;color:#fff;font-weight:600;text-decoration:none;transition:background-color .15s ease}.btn:hover,.btn:focus-visible{background:#0f766e;color:#fff}.meta{margin:12px 0 0;font-size:.9rem;color:#4b5563}</style></head><body><div class="brand"><img src="/icon-192.png" alt="MacroSync"><h1>${title}</h1></div>${body}</body></html>`,
-    {
-      status: 200,
-      headers: {
-        "Content-Type": "text/html; charset=utf-8",
-        "X-Content-Type-Options": "nosniff",
-      },
-    },
-  );
-}
-
 const handler: ExportedHandler<Env> = {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
 
     try {
-      // Landing & Privacy Policy pages (for Google OAuth branding)
+      // Landing, Support & Privacy Policy pages
       if (path === "/" && request.method === "GET") {
-        return htmlPage(
-          "MacroSync",
-          `<p>Personal MacroFactor &harr; Android Health Connect &harr; AI Assistant (MCP) bridge.</p><div class="card"><a class="btn" href="/MacroSync.apk" download="MacroSync.apk">Download Android App (.apk)</a><p class="meta">Android 14+ &bull; ~3.3 MB &bull; Enable &ldquo;Install unknown apps&rdquo; when prompted (upgrades cleanly in place over existing installs).</p></div><p>Connect Gemini, Claude, or ChatGPT using <code>https://macros.omarissa.dev/mcp</code>.</p><p><a href="/privacy">Privacy Policy</a></p>`,
-        );
+        return renderLandingPage();
+      }
+      if (path === "/support" && request.method === "GET") {
+        return renderSupportPage(env);
       }
       if (path === "/privacy" && request.method === "GET") {
-        return htmlPage(
-          "MacroSync Privacy Policy",
-          `<p>MacroSync uses Google Sign-In solely to identify your account (Google subject ID, email address, and display name) and isolate your nutrition, weight, macro target, and expenditure data from other users.</p><p>Your data is stored privately in Cloudflare D1, is never sold or shared with third parties, and is only accessed by the Android companion app and MCP clients you explicitly authorize.</p><p>You may revoke access or sign out at any time from the MacroSync Android app or your Google Account permissions page.</p>`,
-        );
+        return renderPrivacyPage();
       }
 
       // Health check
