@@ -178,7 +178,7 @@ a:focus-visible {
 
 /* Hero */
 .hero {
-  padding: clamp(32px, 5vw, 60px) 0 clamp(40px, 5.5vw, 68px);
+  padding: clamp(28px, 4.5vw, 52px) 0 clamp(24px, 3vw, 36px);
   text-align: center;
 }
 
@@ -238,7 +238,7 @@ a:focus-visible {
   }
 
   .hero-grid {
-    grid-template-columns: minmax(0, 1.15fr) minmax(240px, 290px);
+    grid-template-columns: minmax(0, 1.18fr) minmax(220px, 252px);
   }
 
   .hero h1,
@@ -252,7 +252,7 @@ a:focus-visible {
   }
 
   .phone-frame {
-    max-width: 280px;
+    max-width: 252px;
   }
 }
 
@@ -330,6 +330,10 @@ a:focus-visible {
 /* Sections */
 .section {
   padding: clamp(44px, 6vw, 76px) 0;
+}
+
+#setup {
+  padding-top: clamp(20px, 2.5vw, 32px);
 }
 
 .section h2 {
