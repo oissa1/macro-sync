@@ -41,6 +41,7 @@ data class MainUiState(
     val backgroundSyncEnabled: Boolean = true,
     val allowFastSync: Boolean = false,
     val syncIntervalMinutes: Int = SettingsStore.DEFAULT_SYNC_INTERVAL_MINUTES,
+    val hasDismissedQuickStart: Boolean = false,
     val availability: HealthConnectAvailability = HealthConnectAvailability.AVAILABLE,
     val permissions: PermissionSummary = PermissionSummary(emptySet(), HealthConnectHelper.ALL_PERMISSIONS),
     val status: StatusSummary? = null,
@@ -96,6 +97,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             backgroundSyncEnabled = settingsStore.backgroundSyncEnabled,
             allowFastSync = settingsStore.allowFastSync,
             syncIntervalMinutes = settingsStore.syncIntervalMinutes,
+            hasDismissedQuickStart = settingsStore.hasDismissedQuickStart,
             availability = healthConnect.getAvailability(),
             lastSyncAt = settingsStore.lastSyncAt,
             lastSyncStatus = settingsStore.lastSyncStatus,
@@ -406,6 +408,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (settingsStore.backgroundSyncEnabled && settingsStore.isSignedIn()) {
             SyncScheduler.schedule(getApplication(), normalized, replaceExisting = true)
         }
+    }
+
+    fun dismissQuickStart() {
+        settingsStore.hasDismissedQuickStart = true
+        _uiState.update { it.copy(hasDismissedQuickStart = true) }
     }
 
     fun refreshAll() {

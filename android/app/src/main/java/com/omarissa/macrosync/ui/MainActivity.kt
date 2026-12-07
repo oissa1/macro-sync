@@ -212,6 +212,7 @@ private fun MacroSyncScreen(
     var showQuickAddSheet by rememberSaveable { mutableStateOf(false) }
     var showTargetsSheet by rememberSaveable { mutableStateOf(false) }
     var showSavedMealsManagerSheet by rememberSaveable { mutableStateOf(false) }
+    var showHelpFaqSheet by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(enabled = showSettings) {
         showSettings = false
@@ -321,7 +322,8 @@ private fun MacroSyncScreen(
                 onOpenSavedMealsManager = {
                     showSavedMealsManagerSheet = true
                     viewModel.loadSavedMeals()
-                }
+                },
+                onOpenHelpFaq = { showHelpFaqSheet = true }
             )
         } else {
             PullToRefreshBox(
@@ -349,6 +351,9 @@ private fun MacroSyncScreen(
                     },
                     onRetryFailedWrites = viewModel::retryFailedWrites,
                     onSyncNow = { viewModel.triggerSyncNow() },
+                    onDismissQuickStart = viewModel::dismissQuickStart,
+                    onOpenHelpFaq = { showHelpFaqSheet = true },
+                    onOpenSettings = { showSettings = true },
                     onStepDate = viewModel::stepFoodLogDate,
                     onEditEntry = viewModel::editFoodEntry,
                     onDeleteEntry = viewModel::deleteFoodEntry,
@@ -442,6 +447,13 @@ private fun MacroSyncScreen(
             onDeleteMeal = viewModel::deleteSavedMeal
         )
     }
+
+    if (showHelpFaqSheet) {
+        HelpFaqBottomSheet(
+            syncIntervalMinutes = state.syncIntervalMinutes,
+            onDismiss = { showHelpFaqSheet = false }
+        )
+    }
 }
 
 @Composable
@@ -452,6 +464,9 @@ private fun HomeContent(
     onGrantPermissions: () -> Unit,
     onRetryFailedWrites: () -> Unit,
     onSyncNow: () -> Unit,
+    onDismissQuickStart: () -> Unit,
+    onOpenHelpFaq: () -> Unit,
+    onOpenSettings: () -> Unit,
     onStepDate: (Int) -> Unit,
     onEditEntry: (TodayFoodEntry, String, Double, Double, Double, Double, Double) -> Unit,
     onDeleteEntry: (TodayFoodEntry) -> Unit,
@@ -496,9 +511,18 @@ private fun HomeContent(
                 onRetryFailedWrites = onRetryFailedWrites,
                 onSyncNow = onSyncNow
             )
+            if (!state.hasDismissedQuickStart) {
+                QuickStartBannerCard(
+                    onOpenHelpFaq = onOpenHelpFaq,
+                    onDismiss = onDismissQuickStart
+                )
+            }
         }
 
-        LiveStatusCard(state = state)
+        LiveStatusCard(
+            state = state,
+            onOpenSettings = onOpenSettings
+        )
 
         FoodLogCard(
             entries = state.todayEntries,
@@ -641,7 +665,8 @@ private fun SettingsContent(
     onPickExport: () -> Unit,
     onCopyMcpUrl: (String) -> Unit,
     onOpenTargets: () -> Unit,
-    onOpenSavedMealsManager: () -> Unit
+    onOpenSavedMealsManager: () -> Unit,
+    onOpenHelpFaq: () -> Unit
 ) {
     val fiberGoal = (state.status?.fiberGoalGrams ?: DEFAULT_DAILY_FIBER_GOAL_GRAMS).roundToInt()
     val hasOverrides = state.status?.targetOverrides?.hasMacroOverrides == true
@@ -679,14 +704,6 @@ private fun SettingsContent(
     var serverUrlExpanded by rememberSaveable { mutableStateOf(false) }
     val showServerUrl = serverUrlExpanded || state.serverUrlError != null
     var permissionsExpanded by rememberSaveable { mutableStateOf(!state.permissions.allCoreGranted) }
-    var showHelpFaqSheet by rememberSaveable { mutableStateOf(false) }
-
-    if (showHelpFaqSheet) {
-        HelpFaqBottomSheet(
-            syncIntervalMinutes = state.syncIntervalMinutes,
-            onDismiss = { showHelpFaqSheet = false }
-        )
-    }
 
     val grantedCount = state.permissions.granted.size
     val totalCount = HealthConnectHelper.ALL_PERMISSIONS.size
@@ -1013,7 +1030,7 @@ private fun SettingsContent(
                 SettingsRow(
                     title = "Help & FAQ",
                     subtitle = "MacroFactor quirks, sync tips & troubleshooting",
-                    onClick = { showHelpFaqSheet = true },
+                    onClick = onOpenHelpFaq,
                     trailing = {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -1146,7 +1163,57 @@ private fun SetupBannerCard(
 }
 
 @Composable
-private fun LiveStatusCard(state: MainUiState) {
+private fun QuickStartBannerCard(
+    onOpenHelpFaq: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Quick Start Tips",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Text(
+                text = "• Enable Nutrition & Weight (Read & Write) inside MacroFactor → More → Integrations → Health Connect.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Text(
+                text = "• Use one logging source per day: MacroFactor won't merge Health Connect imports with food logged natively in MacroFactor on the same day.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onOpenHelpFaq) {
+                    Text("Help & FAQ")
+                }
+                FilledTonalButton(onClick = onDismiss) {
+                    Text("Got it")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveStatusCard(
+    state: MainUiState,
+    onOpenSettings: () -> Unit
+) {
     val zoneId = ZoneId.systemDefault()
     val today = LocalDate.now(zoneId)
     val selectedDate = today.plusDays(state.selectedDayOffset.toLong())
@@ -1234,6 +1301,23 @@ private fun LiveStatusCard(state: MainUiState) {
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+
+                if (state.status != null && target == null) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenSettings),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    ) {
+                        Text(
+                            text = "Tip: Import your MacroFactor .xlsx in Settings to show daily targets & expenditure.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
                 }
 
                 HorizontalDivider()

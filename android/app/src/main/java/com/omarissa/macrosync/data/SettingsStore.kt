@@ -111,6 +111,12 @@ class SettingsStore(context: Context) {
             prefs.edit().putString(KEY_LAST_SYNC_ERROR, value).apply()
         }
 
+    var hasDismissedQuickStart: Boolean
+        get() = prefs.getBoolean(KEY_DISMISSED_QUICK_START, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_DISMISSED_QUICK_START, value).apply()
+        }
+
     fun isSignedIn(): Boolean {
         return validateServerUrl(serverUrl) == null && deviceSyncToken.isNotBlank()
     }
@@ -180,6 +186,7 @@ class SettingsStore(context: Context) {
         private const val KEY_LAST_SYNC_AT = "last_sync_at"
         private const val KEY_LAST_SYNC_STATUS = "last_sync_status"
         private const val KEY_LAST_SYNC_ERROR = "last_sync_error"
+        private const val KEY_DISMISSED_QUICK_START = "dismissed_quick_start"
 
         fun normalizeServerUrl(raw: String): String {
             return raw.trim().trimEnd('/')
