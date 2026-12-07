@@ -679,6 +679,14 @@ private fun SettingsContent(
     var serverUrlExpanded by rememberSaveable { mutableStateOf(false) }
     val showServerUrl = serverUrlExpanded || state.serverUrlError != null
     var permissionsExpanded by rememberSaveable { mutableStateOf(!state.permissions.allCoreGranted) }
+    var showHelpFaqSheet by rememberSaveable { mutableStateOf(false) }
+
+    if (showHelpFaqSheet) {
+        HelpFaqBottomSheet(
+            syncIntervalMinutes = state.syncIntervalMinutes,
+            onDismiss = { showHelpFaqSheet = false }
+        )
+    }
 
     val grantedCount = state.permissions.granted.size
     val totalCount = HealthConnectHelper.ALL_PERMISSIONS.size
@@ -999,6 +1007,21 @@ private fun SettingsContent(
                         }
                     }
                 }
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                SettingsRow(
+                    title = "Help & FAQ",
+                    subtitle = "MacroFactor quirks, sync tips & troubleshooting",
+                    onClick = { showHelpFaqSheet = true },
+                    trailing = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                )
             }
         }
     }
@@ -2924,6 +2947,88 @@ private fun EditSavedMealDialog(
             }
         }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HelpFaqBottomSheet(
+    syncIntervalMinutes: Int,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val intervalText = if (syncIntervalMinutes == SettingsStore.FAST_SYNC_INTERVAL_MINUTES) {
+        "15 minutes"
+    } else {
+        "1 hour"
+    }
+    val faqItems = listOf(
+        "Use one logging source per day in MacroFactor" to
+            "On any single day, MacroFactor will not merge Health Connect nutrition imports with food logged directly inside MacroFactor. Pick one per day: log the full day through MacroSync / your AI assistant (so MacroFactor imports the full day cleanly), or log natively in MacroFactor (MacroSync still reads it back for your AI).",
+        "Enable Health Connect inside MacroFactor too" to
+            "Open MacroFactor → More → Integrations → Health Connect and make sure Read & Write permissions are enabled for both Nutrition and Weight, not only inside MacroSync.",
+        "Why you still need an occasional .xlsx export" to
+            "Health Connect only shares food logs and scale weight—it does not expose MacroFactor's macro targets, expenditure (TDEE), or custom recipes. Export via MacroFactor → More → Data Export → Export All (.xlsx) and import into MacroSync every 1–2 weeks, or set custom targets in Settings.",
+        "Why AI-logged meals take a moment to reach MacroFactor" to
+            "Meals logged through Gemini, Claude, or ChatGPT queue in the cloud until the MacroSync Android app writes them to Health Connect. Background sync runs every $intervalText, or you can open MacroSync and pull down to refresh to sync right away.",
+        "Why some food entries can't be edited or deleted here" to
+            "Android Health Connect only lets an app edit or delete records it created. Meals logged via MacroSync or your AI assistant can be edited or deleted anywhere; meals logged natively in MacroFactor must be edited inside MacroFactor.",
+        "Weight, expenditure & quick gestures" to
+            "Home Weight comes live from your latest Health Connect scale weigh-in, while Expenditure comes from your .xlsx import. Swipe left or right on the Home screen to switch days, pull down to sync now, and tap any Food Log entry to log it again today or save it as a Saved Meal."
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Help & FAQ",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                TextButton(onClick = onDismiss) {
+                    Text("Done")
+                }
+            }
+
+            faqItems.forEach { (question, answer) ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = question,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = answer,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

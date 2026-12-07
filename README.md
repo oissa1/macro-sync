@@ -41,10 +41,21 @@ AI Assistant / MCP Client (e.g. Gemini)
 
 ## Quick Install (Hosted)
 
-1. **Install the Android App:** Download the APK directly from **[https://macros.omarissa.dev](https://macros.omarissa.dev)** (or `https://macros.omarissa.dev/MacroSync.apk`).
+1. **Install the Android App:** Download the APK directly from **[https://macros.omarissa.dev](https://macros.omarissa.dev)** (or `https://macros.omarissa.dev/MacroSync.apk`). *(If a work-profile MDM blocks unknown-sources APK installs, install via `adb install -r MacroSync.apk`.)*
 2. **Sign In & Grant Permissions:** Open **MacroSync**, tap **Sign in with Google**, and grant **Health Connect** read & write permissions for Nutrition and Weight.
 3. **Enable Health Connect in MacroFactor:** In MacroFactor, go to **More → Integrations → Health Connect** and enable Read & Write for Nutrition and Weight.
 4. **Connect Your AI Assistant (MCP):** Copy your MCP URL (`https://macros.omarissa.dev/mcp`) from MacroSync Settings and add it to your MCP client, then sign in with the same Google account.
+
+---
+
+## Good to Know & FAQ
+
+- **MacroFactor's "One Source Per Day" Quirk:** On any given day, MacroFactor will **not** merge Health Connect nutrition imports with food logged natively inside MacroFactor. Pick one source per day: either log the whole day via **MacroSync / your AI assistant** (MacroFactor imports the full day from Health Connect), or log natively inside **MacroFactor** (MacroSync still reads it back from Health Connect so your AI assistant stays in sync).
+- **MacroFactor Health Connect Setup:** Be sure to enable **Nutrition (Read & Write)** and **Weight (Read & Write)** inside **MacroFactor → More → Integrations → Health Connect**, not just in MacroSync.
+- **Why You Still Need an Occasional `.xlsx` Export:** Health Connect only shares food logs and scale weight—it does **not** expose MacroFactor's macro targets, expenditure (TDEE), or custom recipes. Export via **MacroFactor → More → Data Export → Export All (`.xlsx`)** and import into MacroSync every 1–2 weeks (or customize daily macro & fiber targets in MacroSync Settings).
+- **Why AI-Logged Meals Aren't Instant in MacroFactor:** Meals logged via Gemini, Claude, or ChatGPT queue in the cloud until the MacroSync Android app writes them to Health Connect. Background sync runs automatically every **1 hour** by default; open MacroSync or pull down to refresh to sync right away.
+- **Why Some Food Entries Can't Be Edited/Deleted in MacroSync:** Android Health Connect only lets an app edit or delete records that it created. Entries logged via **MacroSync / AI** can be edited or deleted anywhere; entries logged natively in **MacroFactor** must be edited inside MacroFactor.
+- **Scale Weight vs. Expenditure & Quick Gestures:** The Weight card shows your latest live **Health Connect** scale weigh-in, while Expenditure comes from your `.xlsx` import. On the Home screen, **swipe left/right** to move between days, **pull down** to sync immediately, and **tap any food log entry** to re-log it today or save it as a Saved Meal.
 
 ---
 
