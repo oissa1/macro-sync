@@ -178,16 +178,8 @@ a:focus-visible {
 
 /* Hero */
 .hero {
-  padding: clamp(48px, 8vw, 96px) 0 clamp(44px, 6vw, 72px);
+  padding: clamp(40px, 6.5vw, 76px) 0 clamp(40px, 5.5vw, 68px);
   text-align: center;
-}
-
-.hero-mark {
-  width: 64px;
-  height: 64px;
-  border-radius: 16px;
-  margin: 0 auto 24px;
-  box-shadow: 0 14px 32px -12px rgba(9, 130, 115, 0.42);
 }
 
 .hero h1 {
@@ -892,7 +884,6 @@ export function renderLandingPage(): Response {
   const body = `
 <section class="hero">
   <div class="wrap">
-    <img class="hero-mark" src="/icon-192.png" alt="MacroSync app icon" width="64" height="64">
     <h1>Your MacroFactor data, live in your AI.</h1>
     <p class="hero-sub">Bridge MacroFactor, Android Health Connect, and Gemini, Claude, or ChatGPT to check targets and log food by chat.</p>
     <div class="hero-actions">
@@ -1057,17 +1048,17 @@ export function renderLandingPage(): Response {
 
 export function renderSupportPage(env: Env): Response {
   const supportUrl = parseValidSupportUrl(env.SUPPORT_URL);
+  if (supportUrl) {
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: supportUrl,
+        "Cache-Control": "no-store",
+      },
+    });
+  }
 
-  const panelHtml = supportUrl
-    ? `<div class="support-panel">
-        <h2>Support ongoing development</h2>
-        <p>MacroSync is 100% free and open source under the MIT License. If it saves you time logging macros or improves your daily workflow, you can leave a tip below.</p>
-        <div class="support-actions">
-          <a class="btn-primary" href="${escapeHtml(supportUrl)}" target="_blank" rel="noopener noreferrer">Leave a Tip / Support MacroSync</a>
-          <a class="link-secondary" href="${GITHUB_URL}" target="_blank" rel="noopener noreferrer">Star on GitHub</a>
-        </div>
-      </div>`
-    : `<div class="support-panel">
+  const panelHtml = `<div class="support-panel">
         <h2>Free and open source</h2>
         <p>MacroSync is 100% free and open source under the MIT License. The best way to support the project right now is to star the repository on GitHub or share feedback.</p>
         <div class="support-actions">

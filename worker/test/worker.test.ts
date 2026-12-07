@@ -3854,16 +3854,12 @@ describe("Public Web Pages (Landing, Support, Privacy)", () => {
     expect(htmlHttp).toContain("coming soon");
   });
 
-  it("renders GET /support with a prominent tip CTA when SUPPORT_URL is a valid https:// URL", async () => {
+  it("redirects GET /support (302) directly to SUPPORT_URL when it is a valid https:// URL", async () => {
     const env = createTestEnv({ SUPPORT_URL: "https://ko-fi.com/macrosync" });
     const res = await invoke(env, "/support", { method: "GET" });
-    expect(res.status).toBe(200);
-    expect(res.headers.get("Content-Type")).toContain("text/html");
-    const html = await res.text();
-    expect(html).toContain("Leave a Tip / Support MacroSync");
-    expect(html).toContain('href="https://ko-fi.com/macrosync"');
-    expect(html).toContain("Star on GitHub");
-    expect(html).not.toContain("coming soon");
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Location")).toBe("https://ko-fi.com/macrosync");
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
   });
 
   it("renders GET /privacy with all Google OAuth verification disclosures", async () => {
