@@ -69,8 +69,14 @@ data class MainUiState(
     val isManagingSavedMeal: Boolean = false,
     val snackbarMessage: String? = null
 ) {
-    val canStepBackward: Boolean get() = if (isSignedIn) selectedDayOffset > -3650 else selectedDayOffset > -6
+    val minDayOffset: Int get() = if (isSignedIn) SIGNED_IN_MIN_DAY_OFFSET else SIGNED_OUT_MIN_DAY_OFFSET
+    val canStepBackward: Boolean get() = selectedDayOffset > minDayOffset
     val canStepForward: Boolean get() = selectedDayOffset < 0
+
+    companion object {
+        const val SIGNED_IN_MIN_DAY_OFFSET = -3650
+        const val SIGNED_OUT_MIN_DAY_OFFSET = -6
+    }
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -167,7 +173,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             SyncScheduler.cancel(getApplication())
             val today = LocalDate.now(ZoneId.systemDefault())
             _uiState.update {
-                val clampedOffset = it.selectedDayOffset.coerceIn(-6, 0)
+                val clampedOffset = it.selectedDayOffset.coerceIn(MainUiState.SIGNED_OUT_MIN_DAY_OFFSET, 0)
                 it.copy(
                     serverUrl = normalizedUrl,
                     serverUrlError = null,
@@ -378,7 +384,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SyncScheduler.cancel(getApplication())
         val today = LocalDate.now(ZoneId.systemDefault())
         _uiState.update {
-            val clampedOffset = it.selectedDayOffset.coerceIn(-6, 0)
+            val clampedOffset = it.selectedDayOffset.coerceIn(MainUiState.SIGNED_OUT_MIN_DAY_OFFSET, 0)
             it.copy(
                 isSignedIn = false,
                 isSigningIn = false,
@@ -461,15 +467,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stepFoodLogDate(delta: Int) {
+        updateFoodLogDate { currentOffset, minOffset, _ ->
+            (currentOffset + delta).coerceIn(minOffset, 0)
+        }
+    }
+
+    fun selectFoodLogDate(date: LocalDate) {
+        updateFoodLogDate { _, minOffset, today ->
+            calculateDayOffset(targetDate = date, today = today, minOffset = minOffset)
+        }
+    }
+
+    private fun updateFoodLogDate(
+        resolveTargetOffset: (currentOffset: Int, minOffset: Int, today: LocalDate) -> Int
+    ) {
         val zoneId = ZoneId.systemDefault()
         val today = LocalDate.now(zoneId)
         val signedIn = settingsStore.isSignedIn()
-        val minOffset = if (signedIn) -3650 else -6
+        val minOffset = if (signedIn) MainUiState.SIGNED_IN_MIN_DAY_OFFSET else MainUiState.SIGNED_OUT_MIN_DAY_OFFSET
         var targetDateStr = ""
         var needsFetch = false
         var offsetChanged = false
         _uiState.update { state ->
-            val newOffset = (state.selectedDayOffset + delta).coerceIn(minOffset, 0)
+            val newOffset = resolveTargetOffset(state.selectedDayOffset, minOffset, today)
             offsetChanged = newOffset != state.selectedDayOffset
             val targetDate = today.plusDays(newOffset.toLong()).toString()
             targetDateStr = targetDate

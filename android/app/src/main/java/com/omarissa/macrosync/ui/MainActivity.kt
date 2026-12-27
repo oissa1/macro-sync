@@ -97,6 +97,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -105,6 +106,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -372,6 +374,7 @@ private fun MacroSyncScreen(
                     onOpenHelpFaq = { showHelpFaqSheet = true },
                     onOpenSettings = { showSettings = true },
                     onStepDate = viewModel::stepFoodLogDate,
+                    onSelectDate = viewModel::selectFoodLogDate,
                     onEditEntry = viewModel::editFoodEntry,
                     onDeleteEntry = viewModel::deleteFoodEntry,
                     onLogEntryAgainToday = viewModel::logFoodEntryAgainToday,
@@ -495,6 +498,7 @@ internal fun HomeContent(
     onOpenHelpFaq: () -> Unit,
     onOpenSettings: () -> Unit,
     onStepDate: (Int) -> Unit,
+    onSelectDate: (LocalDate) -> Unit,
     onEditEntry: (TodayFoodEntry, String, String?, String?, Double?, Double, Double, Double, Double, Double) -> Unit,
     onDeleteEntry: (TodayFoodEntry) -> Unit,
     onLogEntryAgainToday: (TodayFoodEntry) -> Unit,
@@ -556,11 +560,13 @@ internal fun HomeContent(
             isLoading = state.isLoadingFoodLog,
             selectedDayOffset = state.selectedDayOffset,
             selectedDateLabel = state.selectedDateLabel,
+            minDayOffset = state.minDayOffset,
             canStepBackward = state.canStepBackward,
             canStepForward = state.canStepForward,
             deletingEntryId = state.deletingEntryId,
             editingEntryId = state.editingEntryId,
             onStepDate = onStepDate,
+            onSelectDate = onSelectDate,
             onEditEntry = onEditEntry,
             onDeleteEntry = onDeleteEntry,
             onLogEntryAgainToday = onLogEntryAgainToday,
@@ -1403,11 +1409,13 @@ private fun FoodLogCard(
     isLoading: Boolean = false,
     selectedDayOffset: Int,
     selectedDateLabel: String,
+    minDayOffset: Int,
     canStepBackward: Boolean,
     canStepForward: Boolean,
     deletingEntryId: String?,
     editingEntryId: String?,
     onStepDate: (Int) -> Unit,
+    onSelectDate: (LocalDate) -> Unit,
     onEditEntry: (TodayFoodEntry, String, String?, String?, Double?, Double, Double, Double, Double, Double) -> Unit,
     onDeleteEntry: (TodayFoodEntry) -> Unit,
     onLogEntryAgainToday: (TodayFoodEntry) -> Unit,
@@ -1416,6 +1424,21 @@ private fun FoodLogCard(
     var pendingDeleteEntry by remember { mutableStateOf<TodayFoodEntry?>(null) }
     var pendingEditEntry by remember { mutableStateOf<TodayFoodEntry?>(null) }
     var pendingActionEntry by remember { mutableStateOf<TodayFoodEntry?>(null) }
+    var showDatePicker by rememberSaveable { mutableStateOf(false) }
+
+    if (showDatePicker) {
+        val today = LocalDate.now(ZoneId.systemDefault())
+        FoodLogDatePickerDialog(
+            selectedDate = today.plusDays(selectedDayOffset.toLong()),
+            minDate = today.plusDays(minDayOffset.toLong()),
+            maxDate = today,
+            onDismiss = { showDatePicker = false },
+            onSelectDate = { pickedDate ->
+                showDatePicker = false
+                onSelectDate(pickedDate)
+            }
+        )
+    }
 
     pendingActionEntry?.let { entry ->
         AlertDialog(
@@ -1552,11 +1575,26 @@ private fun FoodLogCard(
                             contentDescription = "Previous day"
                         )
                     }
-                    Text(
-                        text = selectedDateLabel,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Choose date"
+                            ) { showDatePicker = true }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = selectedDateLabel,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     IconButton(
                         onClick = { onStepDate(1) },
                         enabled = canStepForward
