@@ -16,7 +16,7 @@ import {
 import { getWebSession, validateOAuthNext } from "../src/google_auth";
 import { parseMacroFactorWorkbook } from "../src/import_xlsx";
 import worker from "../src/index";
-import { ACCESS_TOKEN_TTL_SECONDS, REFRESH_ROTATION_GRACE_SECONDS } from "../src/oauth";
+import { ACCESS_TOKEN_TTL_SECONDS, REFRESH_TOKEN_TTL_SECONDS } from "../src/oauth";
 import { resetRateLimitStoreForTests } from "../src/rate_limit";
 import { buildRecordedIsoTimestamp } from "../src/time";
 import { createMockExecutionContext, createTestEnv } from "./d1_sqlite_helper";
@@ -570,7 +570,7 @@ describe("Google Sign-In (Web & Mobile PKCE) + Allowlist", () => {
   });
 });
 
-describe("OAuth 2.1 Discovery, PKCE & Refresh Token Rotation", () => {
+describe("OAuth 2.1 Discovery, PKCE & Non-Rotating Refresh Tokens", () => {
   async function exchangeRefreshToken(env: Env, clientId: string, refreshToken: string) {
     return invoke(env, "/oauth/token", {
       method: "POST",
@@ -607,163 +607,101 @@ describe("OAuth 2.1 Discovery, PKCE & Refresh Token Rotation", () => {
     expect(asmJson.code_challenge_methods_supported).toEqual(["S256"]);
   });
 
-  it("completes PKCE S256 flow, issues 6h access tokens, and allows grace recovery while successor is unused", async () => {
+  it("completes PKCE S256 flow, issues 6h access tokens, and reuses non-rotating refresh tokens with sliding 30-day expiry", async () => {
     const env = createTestEnv();
-    const { clientId, refreshToken: pair1 } = await performOAuthFlow(env);
+    const { clientId, refreshToken } = await performOAuthFlow(env);
 
-    // Rotate pair1 -> pair2
-    const refreshRes1 = await exchangeRefreshToken(env, clientId, pair1);
-    expect(refreshRes1.status).toBe(200);
-    const pair2 = (await refreshRes1.json()) as {
-      access_token: string;
-      refresh_token: string;
-      expires_in: number;
-    };
-    expect(pair2.refresh_token).not.toBe(pair1);
-    expect(pair2.expires_in).toBe(ACCESS_TOKEN_TTL_SECONDS);
-    expect(pair2.expires_in).toBe(21600);
-
-    // Retry pair1 within 5-minute grace window while pair2 is unused -> succeeds with pair3
-    const retryRes = await exchangeRefreshToken(env, clientId, pair1);
-    expect(retryRes.status).toBe(200);
-    const pair3 = (await retryRes.json()) as {
-      access_token: string;
-      refresh_token: string;
-      expires_in: number;
-    };
-    expect(pair3.refresh_token).not.toBe(pair1);
-    expect(pair3.refresh_token).not.toBe(pair2.refresh_token);
-    expect(pair3.expires_in).toBe(21600);
-
-    // Advance pair3 -> pair4 (revokes unused sibling pair2 with replaced_by_hash left NULL)
-    const advanceRes = await exchangeRefreshToken(env, clientId, pair3.refresh_token);
-    expect(advanceRes.status).toBe(200);
-    const pair4 = (await advanceRes.json()) as { refresh_token: string };
-
-    // Replaying pair1 after pair2 was revoked -> must fail AND revoke pair4
-    const replayPair1 = await exchangeRefreshToken(env, clientId, pair1);
-    expect(replayPair1.status).toBe(400);
-
-    const pair4AfterReplay1 = await exchangeRefreshToken(env, clientId, pair4.refresh_token);
-    expect(pair4AfterReplay1.status).toBe(400);
-
-    // Verify replaying revoked unused sibling pair2 also fails AND revokes pair4
-    const flow2 = await performOAuthFlow(env);
-    const p2 = ((await (await exchangeRefreshToken(env, flow2.clientId, flow2.refreshToken)).json()) as {
-      refresh_token: string;
-    }).refresh_token;
-    const p3 = ((await (await exchangeRefreshToken(env, flow2.clientId, flow2.refreshToken)).json()) as {
-      refresh_token: string;
-    }).refresh_token;
-    const p4 = ((await (await exchangeRefreshToken(env, flow2.clientId, p3)).json()) as {
-      refresh_token: string;
-    }).refresh_token;
-
-    const replayPair2 = await exchangeRefreshToken(env, flow2.clientId, p2);
-    expect(replayPair2.status).toBe(400);
-
-    const p4AfterReplay2 = await exchangeRefreshToken(env, flow2.clientId, p4);
-    expect(p4AfterReplay2.status).toBe(400);
-  });
-
-  it("handles concurrent race recovery when original successor advances and revokes unused grace sibling", async () => {
-    const env = createTestEnv();
-    const { clientId, refreshToken: pair1 } = await performOAuthFlow(env);
-
-    // pair1 -> pair2
-    const pair2Res = await exchangeRefreshToken(env, clientId, pair1);
-    expect(pair2Res.status).toBe(200);
-    const pair2 = (await pair2Res.json()) as { refresh_token: string };
-
-    // retry pair1 -> pair3
-    const pair3Res = await exchangeRefreshToken(env, clientId, pair1);
-    expect(pair3Res.status).toBe(200);
-    const pair3 = (await pair3Res.json()) as { refresh_token: string };
-
-    // original successor advances: pair2 -> pair4 (revokes unused pair3)
-    const pair4Res = await exchangeRefreshToken(env, clientId, pair2.refresh_token);
-    expect(pair4Res.status).toBe(200);
-    const pair4 = (await pair4Res.json()) as { refresh_token: string };
-
-    // replaying revoked unused pair3 -> returns 400 and revokes pair4
-    const replayPair3 = await exchangeRefreshToken(env, clientId, pair3.refresh_token);
-    expect(replayPair3.status).toBe(400);
-
-    const pair4AfterReplay = await exchangeRefreshToken(env, clientId, pair4.refresh_token);
-    expect(pair4AfterReplay.status).toBe(400);
-  });
-
-  it("revokes token family when refresh token is reused after the grace window expires", async () => {
-    const env = createTestEnv();
-    const { clientId, refreshToken: pair1 } = await performOAuthFlow(env);
-
-    const refreshRes1 = await exchangeRefreshToken(env, clientId, pair1);
-    expect(refreshRes1.status).toBe(200);
-    const pair2 = (await refreshRes1.json()) as { refresh_token: string };
-
-    // Backdate pair1.revoked_at past REFRESH_ROTATION_GRACE_SECONDS
-    const expiredIso = new Date(
-      Date.now() - (REFRESH_ROTATION_GRACE_SECONDS + 5) * 1000,
-    ).toISOString();
-    const pair1Hash = await sha256Hex(pair1);
-    await env.DB.prepare("UPDATE oauth_refresh_tokens SET revoked_at = ? WHERE token_hash = ?")
-      .bind(expiredIso, pair1Hash)
+    // Backdate last_used_at and expires_at so we can verify sliding expiry updates
+    const tokenHash = await sha256Hex(refreshToken);
+    const oldLastUsedIso = new Date(Date.now() - 3600 * 1000).toISOString();
+    const oldExpiresIso = new Date(Date.now() + 5 * 24 * 3600 * 1000).toISOString();
+    await env.DB.prepare(
+      "UPDATE oauth_refresh_tokens SET last_used_at = ?, expires_at = ? WHERE token_hash = ?",
+    )
+      .bind(oldLastUsedIso, oldExpiresIso, tokenHash)
       .run();
 
-    // Reuse after grace window -> 400 and pair2 revoked
-    const reuseRes = await exchangeRefreshToken(env, clientId, pair1);
-    expect(reuseRes.status).toBe(400);
+    const issuedAccessTokens = new Set<string>();
+    for (let i = 0; i < 3; i++) {
+      const res = await exchangeRefreshToken(env, clientId, refreshToken);
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as {
+        access_token: string;
+        refresh_token: string;
+        expires_in: number;
+      };
+      expect(json.refresh_token).toBe(refreshToken);
+      expect(json.expires_in).toBe(ACCESS_TOKEN_TTL_SECONDS);
+      expect(json.expires_in).toBe(21600);
+      expect(json.access_token).toBeTruthy();
+      issuedAccessTokens.add(json.access_token);
+    }
+    expect(issuedAccessTokens.size).toBe(3);
 
-    const afterReuseRes = await exchangeRefreshToken(env, clientId, pair2.refresh_token);
-    expect(afterReuseRes.status).toBe(400);
+    // Only 1 row total and 1 active row exist; expiry slid forward to ~30 days
+    const rows = await env.DB.prepare(
+      "SELECT token_hash, expires_at, last_used_at, revoked_at FROM oauth_refresh_tokens WHERE client_id = ?",
+    )
+      .bind(clientId)
+      .all<{
+        token_hash: string;
+        expires_at: string;
+        last_used_at: string;
+        revoked_at: string | null;
+      }>();
+    expect(rows.results.length).toBe(1);
+    const row = rows.results[0]!;
+    expect(row.revoked_at).toBeNull();
+    expect(Date.parse(row.last_used_at)).toBeGreaterThan(Date.parse(oldLastUsedIso));
+    expect(Date.parse(row.expires_at)).toBeGreaterThan(Date.parse(oldExpiresIso));
+    const expectedMinExpiryMs = Date.now() + (REFRESH_TOKEN_TTL_SECONDS - 60) * 1000;
+    const expectedMaxExpiryMs = Date.now() + (REFRESH_TOKEN_TTL_SECONDS + 60) * 1000;
+    expect(Date.parse(row.expires_at)).toBeGreaterThanOrEqual(expectedMinExpiryMs);
+    expect(Date.parse(row.expires_at)).toBeLessThanOrEqual(expectedMaxExpiryMs);
+
+    // Mismatched client_id is rejected
+    const wrongClientRes = await exchangeRefreshToken(env, "msc_wrong_client", refreshToken);
+    expect(wrongClientRes.status).toBe(400);
+    expect(((await wrongClientRes.json()) as { error: string }).error).toBe("invalid_grant");
+
+    // Expired refresh token is rejected
+    const expiredIso = new Date(Date.now() - 60 * 1000).toISOString();
+    await env.DB.prepare("UPDATE oauth_refresh_tokens SET expires_at = ? WHERE token_hash = ?")
+      .bind(expiredIso, tokenHash)
+      .run();
+    const expiredRes = await exchangeRefreshToken(env, clientId, refreshToken);
+    expect(expiredRes.status).toBe(400);
+    expect(((await expiredRes.json()) as { error: string }).error).toBe("invalid_grant");
   });
 
-  it("enforces grace retry cap and revokes entire family on the 3rd retry", async () => {
+  it("revokes only the targeted token on POST /oauth/revoke and enforces ALLOWED_EMAILS on refresh", async () => {
     const env = createTestEnv();
-    const { clientId, refreshToken: pair1 } = await performOAuthFlow(env);
-
-    // pair1 -> pair2 (1 active)
-    const pair2Res = await exchangeRefreshToken(env, clientId, pair1);
-    expect(pair2Res.status).toBe(200);
-    const pair2 = (await pair2Res.json()) as { refresh_token: string };
-
-    // Retry 1 -> succeeds (2 active)
-    const retry1Res = await exchangeRefreshToken(env, clientId, pair1);
-    expect(retry1Res.status).toBe(200);
-    const retry1 = (await retry1Res.json()) as { refresh_token: string };
-
-    // Retry 2 -> succeeds (3 active, hits MAX_GRACE_ACTIVE_TOKENS_PER_FAMILY)
-    const retry2Res = await exchangeRefreshToken(env, clientId, pair1);
-    expect(retry2Res.status).toBe(200);
-    const retry2 = (await retry2Res.json()) as { refresh_token: string };
-
-    // Retry 3 -> fails with 400 and revokes entire family
-    const retry3Res = await exchangeRefreshToken(env, clientId, pair1);
-    expect(retry3Res.status).toBe(400);
-
-    expect((await exchangeRefreshToken(env, clientId, pair2.refresh_token)).status).toBe(400);
-    expect((await exchangeRefreshToken(env, clientId, retry1.refresh_token)).status).toBe(400);
-    expect((await exchangeRefreshToken(env, clientId, retry2.refresh_token)).status).toBe(400);
-  });
-
-  it("bypasses grace window after explicit revocation via POST /oauth/revoke", async () => {
-    const env = createTestEnv();
-    const { clientId, refreshToken: pair1 } = await performOAuthFlow(env);
-
-    const pair2Res = await exchangeRefreshToken(env, clientId, pair1);
-    expect(pair2Res.status).toBe(200);
-    const pair2 = (await pair2Res.json()) as { refresh_token: string };
+    const flow1 = await performOAuthFlow(env);
+    const flow2 = await performOAuthFlow(env);
 
     const revokeRes = await invoke(env, "/oauth/revoke", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ token: pair2.refresh_token }).toString(),
+      body: new URLSearchParams({ token: flow1.refreshToken }).toString(),
     });
     expect(revokeRes.status).toBe(200);
 
-    // Immediately replaying pair1 must fail
-    const replayPair1 = await exchangeRefreshToken(env, clientId, pair1);
-    expect(replayPair1.status).toBe(400);
+    // Subsequent refreshes with the revoked token return 400 invalid_grant
+    const revokedRefreshRes = await exchangeRefreshToken(env, flow1.clientId, flow1.refreshToken);
+    expect(revokedRefreshRes.status).toBe(400);
+    expect(((await revokedRefreshRes.json()) as { error: string }).error).toBe("invalid_grant");
+
+    // Other tokens remain valid (revoked token check does not revoke other tokens)
+    const flow2RefreshRes = await exchangeRefreshToken(env, flow2.clientId, flow2.refreshToken);
+    expect(flow2RefreshRes.status).toBe(200);
+    const flow2Json = (await flow2RefreshRes.json()) as { refresh_token: string };
+    expect(flow2Json.refresh_token).toBe(flow2.refreshToken);
+
+    // ALLOWED_EMAILS check blocks unauthorized accounts on refresh
+    const restrictedEnv = { ...env, ALLOWED_EMAILS: "someone-else@example.com" };
+    const blockedRes = await exchangeRefreshToken(restrictedEnv, flow2.clientId, flow2.refreshToken);
+    expect(blockedRes.status).toBe(403);
+    expect(((await blockedRes.json()) as { error: string }).error).toBe("invalid_grant");
   });
 });
 
